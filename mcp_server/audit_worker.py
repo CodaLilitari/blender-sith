@@ -27,6 +27,7 @@ from dataclasses import asdict
 import hashlib
 import importlib
 import importlib.util
+import inspect
 import json
 import math
 from pathlib import Path
@@ -182,6 +183,21 @@ def reference_pose(request, model, geoset):
                                       geoset=geoset)
 
 
+def to_end(request, *functions):
+    """Keyword arguments that make the named audit functions sample each KEY's last interval too.
+
+    Nothing is passed unless the request asks for it, so an add-on from before ``toEnd`` runs as it
+    did. Asked of such an add-on, the audit is refused instead of sampling less than was asked.
+    """
+    if not request["parameters"].get("to_end"):
+        return {}
+    for function in functions:
+        if "toEnd" not in inspect.signature(function).parameters:
+            raise ValueError("The selected add-on's audits cannot sample the last frame (to_end). "
+                             "Configure matching Blender-Sith source.")
+    return {"toEnd": True}
+
+
 # ------------------------------------------------------------------------------------------ audits
 
 def audit_budget(request, progress):
@@ -216,7 +232,8 @@ def audit_segmentation(request, progress):
         progress.update(stage="loading KEYs")
         keys, skipped = load_keys(request["inputs"]["keys"])
         require_keys(keys, skipped)
-        poses = segmentation.testPoses(list(keys.values()), step=parameters["step"])
+        poses = segmentation.testPoses(list(keys.values()), step=parameters["step"],
+                                       **to_end(request, segmentation.testPoses))
         inputs["keys"] = {"loaded": len(keys), "skipped": skipped, "poses": len(poses)}
     progress.update(stage="auditing")
     report = segmentation.auditSegmentation(model, geoset=parameters["geoset"],
@@ -256,6 +273,7 @@ def audit_articulation(request, progress):
     reference = reference_pose(request, model, parameters["geoset"])
     settings = articulation.AnchorSettings().scaled(parameters["scale"])
     joints = articulation.KYLE_JOINTS if parameters["joints"] == "kyle" else None
+    last = to_end(request, articulation.auditArticulation, articulation.seatOffsets)
     done = {"current": None, "keys": 0, "poses": 0}
 
     def onPose(name, frame, perPose):
@@ -268,7 +286,7 @@ def audit_articulation(request, progress):
 
     progress.update(stage="joint gaps", keys_total=len(keys))
     report = articulation.auditArticulation(model, keys, step=parameters["step"], joints=joints, reference=reference,
-                                            settings=settings, geoset=parameters["geoset"], onPose=onPose)
+                                            settings=settings, geoset=parameters["geoset"], onPose=onPose, **last)
     full = {"articulation": report}
     summary = pick(report, ("status", "issue_counts", "findings", "findings_truncated", "totals", "geometry",
                             "parameters", "reading", "reference_diagnostic"))
@@ -280,7 +298,7 @@ def audit_articulation(request, progress):
     if parameters["seat_offsets"]:
         progress.update(stage="seat offsets", keys_done=len(keys), current=None)
         seats = articulation.seatOffsets(model, keys, reference=None if parameters["reference"]["pose"] == "rest"
-                                         else reference)
+                                         else reference, **last)
         full["seat_offsets"] = seats
         seated = pick(seats, ("status", "issue_counts", "findings", "findings_truncated", "parameters"))
         cut(seated, "nodes", seats["nodes"])
@@ -318,13 +336,14 @@ def audit_ground(request, progress):
         level = float(floor)
     crouch = set(parameters["crouch_keys"])
     travel = parameters["travel"]
+    last = to_end(request, ground.keySequence, ground.auditFloorContact)
     sequences = [ground.keySequence(key, parameters["step"], direction=travel.get(name),
-                                    floor=crouchFloor if name in crouch else None, name=name)
+                                    floor=crouchFloor if name in crouch else None, name=name, **last)
                  for name, key in keys.items()]
     progress.update(stage="floor contact", keys_total=len(keys))
     report = ground.auditFloorContact(model, sequences, floor=level, contacts=parameters["contacts"],
-                                      step=parameters["step"], geoset=parameters["geoset"])
-    summary = pick(report, ("status", "floor", "floor_source", "contacts", "slip_nodes", "step", "tolerance",
+                                      step=parameters["step"], geoset=parameters["geoset"], **last)
+    summary = pick(report, ("status", "floor", "floor_source", "contacts", "slip_nodes", "step", "to_end", "tolerance",
                             "float_tolerance", "contact_band", "stance_band", "slip_tolerance", "samples",
                             "issue_counts", "findings", "findings_truncated"))
     cut(summary, "nodes", report["nodes"])
@@ -379,8 +398,13 @@ def audit_lint(request, progress):
         header = keylint.lintKeyHeader(key, model, target=parameters["target"])
         pops = None
         if parameters["pops"]:
+            loopKw = {}
+            if parameters.get("loop_seam", False):
+                if "loopSeam" not in inspect.signature(keylint.scanKeyPops).parameters:
+                    raise RuntimeError("This add-on does not support loop_seam wrap checks; update the add-on")
+                loopKw = {"loopSeam": parameters["loop_seam"]}
             try:
-                pops = keylint.scanKeyPops(key, model)
+                pops = keylint.scanKeyPops(key, model, **loopKw)
             except ValueError as exc:
                 pops = {"status": "not_scanned", "reason": str(exc)[:256], "issue_counts": {}, "findings": []}
         statuses = [header["status"]] + ([pops["status"]] if pops and pops["status"] != "not_scanned" else [])
@@ -460,6 +484,48 @@ def audit_track_slots(request, progress):
     return inputs, {"track_slots": report}, {"track_slots": summary}
 
 
+def audit_slot_ownership(request, progress):
+    """Coda's slot-ownership audit (``sith.audit.slotownership.auditFiles``) on the job's snapshots.
+
+    The model is always a loose 3DO here: the server copies a packed model's member out of its GOB
+    and records ``model_member``. With a puppet, its KEY rows are resolved in the snapshot KEY folder and ``direct_keys`` names the
+    KEYs checked besides; without one, every snapshot KEY is checked. A KEY or model that cannot be
+    read stops the audit, as it stops the command-line tool: the verdict is about every KEY named.
+    """
+    ownership = native("audit.slotownership")
+    parameters, inputs = request["parameters"], request["inputs"]
+    paths = [Path(path) for path in inputs["keys"]]
+    puppet = Path(inputs["puppet"]) if inputs.get("puppet") else None
+    if puppet is None:
+        direct, folder = paths, None
+    else:
+        wanted = {name.casefold() for name in parameters["direct_keys"] or ()}
+        direct, folder = [path for path in paths if path.name.casefold() in wanted], paths[0].parent
+    progress.update(stage="slot ownership", keys_total=len(paths))
+    try:
+        report = ownership.auditFiles(Path(inputs["reference_model"]), Path(inputs["model"]), puppet, folder, direct,
+                                      parameters["body_slots"], None, parameters["body_nodes"])
+    except Exception as exc:  # every input here is required: report why one cannot be read
+        raise ValueError(f"Slot ownership: {type(exc).__name__}: {exc}"[:512]) from exc
+    findings = sorted(report["findings"], key=lambda row: (row["classification"] != "foreign_body_motion",
+                                                           row["key"], row["slot"]))
+    counts = {}
+    for row in findings:
+        counts[row["classification"]] = counts.get(row["classification"], 0) + 1
+    summary = pick(report, ("status", "keys_checked", "reference_nodes", "target_nodes", "declared_body_slots"))
+    summary["issue_counts"] = counts
+    cut(summary, "findings", findings)
+    flagged = {}
+    for row in findings:
+        flagged.setdefault(row["key"], []).append(row["slot"])
+    cut(summary, "keys_flagged", [{"key": name, "slots": slots} for name, slots in flagged.items()])
+    used = sum(1 for entry in report["keys"].values() if entry["uses"])
+    checked = {"checked": len(report["keys"]), "from_puppet": used, "direct": len(report["keys"]) - used,
+               "in_folder": len(paths)}
+    return {"keys": checked, "model_member": parameters["model_member"]}, {"slot_ownership": report}, \
+        {"slot_ownership": summary}
+
+
 RESEAT_ORDER = {"unreadable": 0, "fail": 0, "skipped": 1, "review": 1, "reseated": 2, "unchanged": 3}
 
 
@@ -513,8 +579,64 @@ def audit_reseat(request, progress):
     return inputs, {"reseat": report}, {"reseat": summary, "outputs": outputs}
 
 
+def audit_mats(request, progress):
+    """Audit loose MATs, a MAT folder, or every MAT referenced by a loose or GOB-packed 3DO."""
+    materials = native("audit.materials")
+    parameters = request["parameters"]
+    req_inputs = request["inputs"]
+    progress.update(stage="auditing MATs")
+    mat_dir = req_inputs.get("mat_dir")
+    model_path = None
+    model_member = None
+    if req_inputs.get("model_gob"):
+        model_path = req_inputs["model_gob"]
+        model_member = parameters.get("model_member")
+    elif req_inputs.get("model"):
+        model_path = req_inputs["model"]
+        if mat_dir is None:
+            empty = Path(request["result"]).with_name("empty_mats")
+            empty.mkdir(exist_ok=True)
+            mat_dir = str(empty)
+    report = materials.auditMats(
+        matPaths=req_inputs.get("mat_files") or (),
+        matDir=mat_dir if (model_path is not None or not req_inputs.get("mat_files")) else mat_dir,
+        modelPath=model_path,
+        modelMember=model_member,
+        palette=req_inputs.get("cmp"),
+        skyMats=parameters.get("sky_mats") or (),
+        checkStoneSaturation=parameters.get("check_stone_saturation", True),
+    )
+    summary = pick(report, ("status", "materials_checked", "missing_materials", "issue_counts", "findings_truncated"))
+    findings = report["findings"]
+    summary["findings"] = findings[:32]
+    summary["findings_truncated"] = bool(report["findings_truncated"] or len(findings) > 32)
+    flagged = [row for row in report["materials"] if row["status"] != "clear"]
+    cut(summary, "materials_flagged", flagged)
+    summary["materials_total"] = len(report["materials"])
+    inputs = {"materials_checked": report["materials_checked"], "missing_materials": len(report["missing_materials"]),
+              "model_member": model_member}
+    return inputs, {"materials": report}, {"materials": summary}
+
+
+def audit_editions(request, progress):
+    """Audit paired 8-bit and 16-bit GOB editions for exact asset parity and retail MAT rules."""
+    materials = native("audit.materials")
+    req_inputs = request["inputs"]
+    progress.update(stage="auditing GOB editions")
+    report = materials.auditEditions(req_inputs["gob_8bit"], req_inputs["gob_16bit"], cmpPath=req_inputs.get("cmp"))
+    summary = pick(report, ("status", "totals", "issue_counts", "findings_truncated"))
+    findings = report["findings"]
+    summary["findings"] = findings[:32]
+    summary["findings_truncated"] = bool(report["findings_truncated"] or len(findings) > 32)
+    inputs = {"gob_8bit": pick(report["gob_8bit"], ("size", "sha256")),
+              "gob_16bit": pick(report["gob_16bit"], ("size", "sha256"))}
+    return inputs, {"editions": report}, {"editions": summary}
+
+
 AUDITS = {"budget": audit_budget, "segmentation": audit_segmentation, "articulation": audit_articulation,
-          "ground": audit_ground, "lint": audit_lint, "track_slots": audit_track_slots, "reseat": audit_reseat}
+          "ground": audit_ground, "lint": audit_lint, "track_slots": audit_track_slots,
+          "slot_ownership": audit_slot_ownership, "reseat": audit_reseat,
+          "materials": audit_mats, "editions": audit_editions}
 
 
 def run(request):

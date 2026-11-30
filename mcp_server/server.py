@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -41,10 +42,20 @@ AUDIT_STATUSES = {
     "ground": {"clear", "review", "empty"},
     "lint": {"consistent", "review", "incompatible", "no_tracks"},
     "track_slots": {"consistent", "review", "incompatible"},
+    "slot_ownership": {"clear", "review", "conflict"},
     "reseat": {"fail", "review", "reseated", "unchanged"},
+    "materials": {"clear", "review", "incompatible"},
+    "editions": {"clear", "review", "incompatible"},
 }
 AUDIT_TOOLS = ["audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys",
-               "audit_track_slots", "reseat_keys"]
+               "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions"]
+# Slot ownership: declared body joints, and the longest name a GOB directory entry holds.
+MAX_BODY_ENTRIES = 64
+MAX_MEMBER_NAME = 127
+# A GOB a packed model is read from. Only the named member (at most MAX_INPUT) is copied into the job.
+MAX_ARCHIVE = 1024 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 65536
+GOB_ENTRY = struct.Struct("<II128s")
 
 
 def load_helper(name, path):
@@ -128,21 +139,83 @@ def flag(name, value):
     return value
 
 
-def file_names(name, values):
-    """Plain .key file names, each once: no folders, links or wildcards."""
+def gob_member(stream, member):
+    """Locate one exact member of an open JK/MotS version 20 GOB: (offset, length, stored name, archive size).
+
+    Names are compared without case and with either slash, as the engine finds resources. A name
+    that two entries carry is refused, and so is a member that leaves the file, overlaps the
+    directory or exceeds MAX_INPUT.
+    """
+    size = stream.seek(0, 2)
+    if size > MAX_ARCHIVE:
+        raise ValueError("GOB exceeds the 1 GiB limit")
+    stream.seek(0)
+    header = stream.read(12)
+    if len(header) != 12 or header[:8] != b"GOB \x14\x00\x00\x00":
+        raise ValueError("Expected a JK/MotS version 20 GOB archive")
+    directory, = struct.unpack_from("<I", header, 8)
+    if not 12 <= directory <= size - 4:
+        raise ValueError("Invalid GOB directory offset")
+    stream.seek(directory)
+    count, = struct.unpack("<I", stream.read(4))
+    end = directory + 4 + count * GOB_ENTRY.size
+    if count > MAX_ARCHIVE_ENTRIES or end > size:
+        raise ValueError("Truncated or oversized GOB directory")
+    table = stream.read(count * GOB_ENTRY.size)
+    wanted = member.replace("\\", "/").casefold()
+    found = None
+    for index in range(count):
+        offset, length, raw = GOB_ENTRY.unpack_from(table, index * GOB_ENTRY.size)
+        name = raw.partition(b"\0")[0].decode("latin1").replace("\\", "/")
+        if name.casefold() != wanted:
+            continue
+        if found is not None:
+            raise ValueError(f"Ambiguous GOB member: {member}")
+        if offset < 12 or offset + length > size or (offset < end and offset + length > directory):
+            raise ValueError(f"Invalid byte range for GOB member: {member}")
+        if length > MAX_INPUT:
+            raise ValueError("GOB member exceeds the 64 MiB limit")
+        found = offset, length, name
+    if found is None:
+        raise ValueError(f"Missing exact GOB member: {member}")
+    return (*found, size)
+
+
+def file_names(name, values, *, extension=".key", label="KEY"):
+    """Plain file names with ``extension``, each once: no folders, links or wildcards."""
     if values is None:
         return None
     if not isinstance(values, list) or not values or len(values) > MAX_KEY_FILES:
-        raise ValueError(f"{name} must list 1 to {MAX_KEY_FILES} KEY file names")
+        raise ValueError(f"{name} must list 1 to {MAX_KEY_FILES} {label} file names")
     seen = set()
     for value in values:
-        if (not isinstance(value, str) or not value.lower().endswith(".key") or "\x00" in value
+        if (not isinstance(value, str) or not value.lower().endswith(extension) or "\x00" in value
                 or any(mark in value for mark in ("/", "\\", ":")) or value in (".", "..")):
-            raise ValueError(f"{name} must hold plain .key file names, not paths: {value!r}")
+            raise ValueError(f"{name} must hold plain {extension} file names, not paths: {value!r}")
         if value.casefold() in seen:
             raise ValueError(f"{name} names {value!r} twice")
         seen.add(value.casefold())
     return list(values)
+
+
+def validate_gob_stream(stream):
+    """Validate an open JK/MotS version-20 GOB header & directory and return (size, count)."""
+    size = stream.seek(0, 2)
+    if size > MAX_ARCHIVE:
+        raise ValueError("GOB exceeds the 1 GiB limit")
+    stream.seek(0)
+    header = stream.read(12)
+    if len(header) != 12 or header[:8] != b"GOB \x14\x00\x00\x00":
+        raise ValueError("Expected a JK/MotS version 20 GOB archive")
+    directory, = struct.unpack_from("<I", header, 8)
+    if not 12 <= directory <= size - 4:
+        raise ValueError("Invalid GOB directory offset")
+    stream.seek(directory)
+    count, = struct.unpack("<I", stream.read(4))
+    end = directory + 4 + count * GOB_ENTRY.size
+    if count > MAX_ARCHIVE_ENTRIES or end > size:
+        raise ValueError("Truncated or oversized GOB directory")
+    return size, count
 
 
 class Service:
@@ -191,6 +264,88 @@ class Service:
         if path.stat().st_size > MAX_INPUT:
             raise ValueError("Input exceeds the 64 MiB limit")
         return path
+
+    def gob_archive(self, value):
+        """An allowlisted .gob up to 1 GiB with a valid directory, checked before any job exists."""
+        path = checked_path(value)
+        if not any(path.is_relative_to(root) for root in self.read_roots):
+            raise ValueError("Input is outside configured read roots")
+        if path.suffix.lower() != ".gob":
+            raise ValueError("Input must be a .gob file")
+        with path.open("rb") as stream:
+            validate_gob_stream(stream)
+        return path
+
+    @staticmethod
+    def archive_receipt(path):
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            size = stream.seek(0, 2)
+            if size > MAX_ARCHIVE:
+                raise ValueError("GOB exceeds the 1 GiB limit")
+            stream.seek(0)
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return {"source": str(path), "size": size, "sha256": digest.hexdigest()}
+
+    def mat_folder(self, value, *, allow_empty=False):
+        """List regular .mat files directly in an allowlisted folder, before any job exists."""
+        folder = checked_path(value, directory=True)
+        if not any(folder.is_relative_to(root) for root in self.read_roots):
+            raise ValueError("MAT folder is outside configured read roots")
+        found, skipped = {}, {"links": 0, "not_regular": 0}
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not entry.name.lower().endswith(".mat"):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+                    skipped["links"] += 1
+                elif not stat.S_ISREG(info.st_mode):
+                    skipped["not_regular"] += 1
+                else:
+                    found.setdefault(entry.name.casefold(), []).append((entry.name, info.st_size))
+        chosen = []
+        for key in sorted(found):
+            if len(found[key]) > 1:
+                raise ValueError("MAT names differ only in case: " + ", ".join(sorted(n for n, _ in found[key])))
+            chosen.append(found[key][0])
+        chosen.sort(key=lambda item: (item[0].casefold(), item[0]))
+        if not chosen and not allow_empty:
+            raise ValueError("MAT folder has no regular .mat files")
+        if len(chosen) > MAX_KEY_FILES:
+            raise ValueError(f"Select at most {MAX_KEY_FILES} MATs; the folder has {len(chosen)}")
+        if sum(size for _, size in chosen) > MAX_KEY_BYTES:
+            raise ValueError("Selected MATs exceed the 64 MiB folder limit")
+        return {"folder": folder, "files": [(name, folder / name, size) for name, size in chosen], "skipped": skipped}
+
+    def archive(self, value, member):
+        """An allowlisted .gob that holds ``member``, checked before any job exists."""
+        path = checked_path(value)
+        if not any(path.is_relative_to(root) for root in self.read_roots):
+            raise ValueError("Input is outside configured read roots")
+        if path.suffix.lower() != ".gob":
+            raise ValueError("Input must be a .gob file")
+        with path.open("rb") as stream:
+            gob_member(stream, member)
+        return path
+
+    @staticmethod
+    def snapshot_member(source, member, destination):
+        """Copy one member of a GOB into the job and hash the whole archive, from one open file."""
+        with source.open("rb") as stream:
+            offset, length, name, size = gob_member(stream, member)
+            stream.seek(offset)
+            data = stream.read(length)
+            if len(data) != length:
+                raise ValueError(f"Truncated GOB member: {member}")
+            stream.seek(0)
+            whole = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                whole.update(chunk)
+        destination.write_bytes(data)
+        return {"source": str(source), "member": name, "sha256": hashlib.sha256(data).hexdigest(), "size": length,
+                "archive": {"sha256": whole.hexdigest(), "size": size}}
 
     @staticmethod
     def snapshot(source, destination):
@@ -481,36 +636,81 @@ class Service:
         return list(outputs.values())
 
     def audit_job(self, kind, parameters, sections, *, model=None, keys=None, reference=None, characters=(),
-                  outputs=None):
+                  outputs=None, reference_model=None, puppet=None, model_member=None,
+                  mats=None, mat_files=None, cmp_file=None, model_gob=None, gob_8bit=None, gob_16bit=None):
         """Snapshot the named inputs, run one fixed audit in the configured runtime, accept a bounded result.
 
         ``model`` and ``reference`` are checked paths, ``keys`` a ``key_folder`` listing and
-        ``characters`` (name, model path, listing) triples. ``sections`` maps each result section the
-        audit must return to its accepted status values. The worker writes the complete report to
-        ``report.json`` and the bounded summary returned here to ``result.json``.
+        ``characters`` (name, model path, listing) triples. ``reference_model`` (a 3DO) and
+        ``puppet`` (a PUP) are checked paths of the slot-ownership audit. With ``model_member``,
+        ``model`` is a GOB (``archive``) and only that member is copied into the job, as its
+        model. ``mats`` is a ``mat_folder`` listing, ``mat_files`` is a list of checked loose
+        MAT paths, ``cmp_file`` is an optional checked CMP path, and ``model_gob`` / ``gob_8bit`` /
+        ``gob_16bit`` are allowlisted read-only GOB archives (up to 1 GiB each). ``sections`` maps
+        each result section the audit must return to its accepted status values. The worker writes
+        the complete report to ``report.json`` and the bounded summary returned here to ``result.json``.
 
         ``outputs`` names the one folder of the job that the audit writes files into (the reseat
         pass: ``reseated``). The result must list every file there, and ``written_files`` checks
         them before they are returned under ``outputs``. A result of any other audit that lists
         outputs is refused.
         """
-        listings = ([keys] if keys is not None else []) + [listing for _, _, listing in characters]
-        paths = [path for path in (model, reference) if path is not None] + [path for _, path, _ in characters]
+        listings = ([keys] if keys is not None else []) + ([mats] if mats is not None else []) + [listing for _, _, listing in characters]
+        # A packed model's archive is not copied: its member is bounded by MAX_INPUT, and the job is summed below.
+        paths = ([path for path in (None if model_member else model, reference, reference_model, puppet, cmp_file)
+                  if path is not None] + [path for _, path, _ in characters] + list(mat_files or ()))
         sizes = [path.stat().st_size for path in paths] + [size for listing in listings for _, _, size in listing["files"]]
         if sum(sizes) > MAX_JOB_INPUT:
             raise ValueError("The inputs of one audit job exceed the 256 MiB limit")
         with self.job("audit-" + kind) as job:
             inputs, request_inputs = {}, {}
-            if model is not None:
+            if model is not None and model_member is not None:
+                inputs["model"] = self.snapshot_member(model, model_member, job / "input.3do")
+                request_inputs["model"] = str(job / "input.3do")
+            elif model is not None:
                 inputs["model"] = {"source": str(model), "sha256": self.snapshot(model, job / "input.3do"),
                                    "size": (job / "input.3do").stat().st_size}
                 request_inputs["model"] = str(job / "input.3do")
+            for name, path, copy in (("reference_model", reference_model, job / "reference.3do"),
+                                     ("puppet", puppet, job / "puppet.pup"),
+                                     ("cmp", cmp_file, job / "palette.cmp")):
+                if path is not None:
+                    inputs[name] = {"source": str(path), "sha256": self.snapshot(path, copy),
+                                    "size": copy.stat().st_size}
+                    request_inputs[name] = str(copy)
             if reference is not None:
                 inputs["reference_key"] = {"source": str(reference), "sha256": self.snapshot(reference, job / "reference.key"),
                                            "size": (job / "reference.key").stat().st_size}
                 request_inputs["reference"] = str(job / "reference.key")
             if keys is not None:
                 inputs["keys"], request_inputs["keys"] = self.snapshot_keys(keys, job / "keys")
+            if mats is not None:
+                inputs["mats"], request_inputs["mats"] = self.snapshot_keys(mats, job / "mats")
+                request_inputs["mat_dir"] = str(job / "mats")
+            if mat_files:
+                mat_dest = job / "mats"
+                mat_dest.mkdir(parents=True, exist_ok=True)
+                manifest_files, copied = [], []
+                for idx, path in enumerate(mat_files):
+                    source = checked_path(str(path))
+                    target = mat_dest / source.name
+                    if target.exists():
+                        target = mat_dest / f"{idx}_{source.name}"
+                    digest = self.snapshot(source, target)
+                    size = target.stat().st_size
+                    manifest_files.append({"name": source.name, "source": str(source), "size": size, "sha256": digest})
+                    copied.append(str(target))
+                inputs["mat_files"] = manifest_files
+                request_inputs["mat_files"] = copied
+            if model_gob is not None:
+                inputs["model_gob"] = self.archive_receipt(model_gob)
+                request_inputs["model_gob"] = str(model_gob)
+            if gob_8bit is not None:
+                inputs["gob_8bit"] = self.archive_receipt(gob_8bit)
+                request_inputs["gob_8bit"] = str(gob_8bit)
+            if gob_16bit is not None:
+                inputs["gob_16bit"] = self.archive_receipt(gob_16bit)
+                request_inputs["gob_16bit"] = str(gob_16bit)
             if characters:
                 inputs["characters"], request_inputs["characters"] = [], []
                 for index, (name, path, listing) in enumerate(characters):
@@ -569,26 +769,31 @@ class Service:
         return self.audit_job("budget", {"target": target}, {"budget": AUDIT_STATUSES["budget"]}, model=self.source(path))
 
     def audit_segmentation(self, model_path, reference_key=None, reference_frame=0.0, zero_rotations=None,
-                           key_dir=None, keys=None, step=2.0, geoset=0, detail="review"):
+                           key_dir=None, keys=None, step=2.0, geoset=0, detail="review", to_end=False):
         step = number("step", step, 0.05, 1000)
         geoset = whole("geoset", geoset, 0, 63)
         choice("detail", detail, ("high", "review", "info"))
+        flag("to_end", to_end)
         if keys is not None and key_dir is None:
             raise ValueError("keys selects files of key_dir; give key_dir")
+        if to_end and key_dir is None:
+            raise ValueError("to_end samples the test poses of key_dir; give key_dir")
         reference, pose = self.reference_input(reference_key, reference_frame, zero_rotations)
         model = self.source(model_path)
         listing = self.key_folder(key_dir, keys) if key_dir is not None else None
-        parameters = {"reference": pose, "step": step, "geoset": geoset, "detail": detail}
+        parameters = {"reference": pose, "step": step, "geoset": geoset, "detail": detail, "to_end": to_end}
         return self.audit_job("segmentation", parameters, {"segmentation": AUDIT_STATUSES["segmentation"]},
                               model=model, keys=listing, reference=reference)
 
     def audit_articulation(self, model_path, key_dir, keys=None, step=2.0, reference_key=None, reference_frame=0.0,
-                           zero_rotations=None, joints="derived", scale=1.0, seat_offsets=True, geoset=0):
+                           zero_rotations=None, joints="derived", scale=1.0, seat_offsets=True, geoset=0,
+                           to_end=False):
         step = number("step", step, 0.05, 1000)
         scale = number("scale", scale, 0.01, 100)
         geoset = whole("geoset", geoset, 0, 63)
         choice("joints", joints, ("derived", "kyle"))
         flag("seat_offsets", seat_offsets)
+        flag("to_end", to_end)
         reference, pose = self.reference_input(reference_key, reference_frame, zero_rotations)
         model = self.source(model_path)
         listing = self.key_folder(key_dir, keys)
@@ -596,13 +801,14 @@ class Service:
         if seat_offsets:
             sections["seat_offsets"] = AUDIT_STATUSES["seat_offsets"]
         parameters = {"reference": pose, "step": step, "joints": joints, "scale": scale, "seat_offsets": seat_offsets,
-                      "geoset": geoset}
+                      "geoset": geoset, "to_end": to_end}
         return self.audit_job("articulation", parameters, sections, model=model, keys=listing, reference=reference)
 
     def audit_ground(self, model_path, key_dir, keys=None, step=1.0, floor="engine", move_size=STOCK_MOVE_SIZE,
-                     thing_height=0.0, crouch_keys=None, contacts=None, travel=None, geoset=0):
+                     thing_height=0.0, crouch_keys=None, contacts=None, travel=None, geoset=0, to_end=False):
         step = number("step", step, 0.05, 1000)
         geoset = whole("geoset", geoset, 0, 63)
+        flag("to_end", to_end)
         if floor not in ("engine", "rest"):
             if type(floor) not in (int, float):
                 raise ValueError("floor must be 'engine', 'rest' or a height in JK units")
@@ -636,16 +842,20 @@ class Service:
         parameters = {"step": step, "floor": floor, "move_size": move_size, "thing_height": thing_height,
                       "crouch_keys": [selected[name.casefold()] for name in crouch], "contacts": contacts,
                       "travel": {selected[name.casefold()]: value for name, value in directions.items()},
-                      "geoset": geoset}
+                      "geoset": geoset, "to_end": to_end}
         return self.audit_job("ground", parameters, {"ground": AUDIT_STATUSES["ground"]}, model=model, keys=listing)
 
-    def lint_keys(self, key_dir, keys=None, model_path=None, target="JKDF2", pops=True):
+    def lint_keys(self, key_dir, keys=None, model_path=None, target="JKDF2", pops=True, loop_seam=False):
         choice("target", target, ("JKDF2", "MOTS"))
         flag("pops", pops)
+        if not isinstance(loop_seam, bool) and loop_seam != "auto":
+            raise ValueError("loop_seam must be true, false or 'auto'")
+        if loop_seam and not pops:
+            raise ValueError("loop_seam requires pops")
         model = self.source(model_path) if model_path is not None else None
         listing = self.key_folder(key_dir, keys)
-        return self.audit_job("lint", {"target": target, "pops": pops}, {"lint": AUDIT_STATUSES["lint"]},
-                              model=model, keys=listing)
+        return self.audit_job("lint", {"target": target, "pops": pops, "loop_seam": loop_seam},
+                              {"lint": AUDIT_STATUSES["lint"]}, model=model, keys=listing)
 
     def audit_track_slots(self, characters, custom=18):
         if not isinstance(characters, list) or not 2 <= len(characters) <= MAX_CHARACTERS:
@@ -670,6 +880,59 @@ class Service:
             entries.append((name, self.source(item.get("model_path")), self.key_folder(item.get("key_dir"), item.get("keys"))))
         return self.audit_job("track_slots", {"custom": custom}, {"track_slots": AUDIT_STATUSES["track_slots"]},
                               characters=entries)
+
+    def audit_slot_ownership(self, reference_path, model_path, key_dir, keys=None, pup_path=None, model_member=None,
+                             body_slots=None, body_nodes=None):
+        """Check which body geometry each KEY track moves on ``model_path`` and did not move on the reference.
+
+        ``model_path`` is a 3DO, or a GOB with ``model_member``, the complete internal 3DO path;
+        the GOB may be far larger than a loose input, because only that member is copied.
+        With ``pup_path`` every KEY row of every puppet mode is resolved in ``key_dir``, so the
+        whole folder is snapshotted and ``keys`` names the KEYs to check besides (clips a COG
+        plays directly). Without it ``keys`` selects the KEYs to check (default: the folder).
+        """
+        reference = self.source(reference_path)
+        packed = isinstance(model_path, str) and model_path.lower().endswith(".gob")
+        if packed:
+            if (not isinstance(model_member, str) or not model_member or len(model_member) > MAX_MEMBER_NAME
+                    or "\x00" in model_member or ":" in model_member or not model_member.lower().endswith(".3do")
+                    or any(part in ("", ".", "..") for part in model_member.replace("\\", "/").split("/"))):
+                raise ValueError("A .gob model needs model_member, the complete internal 3DO path, such as 3do/ky.3do")
+        elif model_member is not None:
+            raise ValueError("model_member names a 3DO inside a .gob; model_path is not a .gob")
+        model = self.archive(model_path, model_member) if packed else self.source(model_path)
+        puppet = self.source(pup_path, ".pup") if pup_path is not None else None
+        slots = []
+        if body_slots is not None:
+            if (not isinstance(body_slots, list) or not body_slots or len(body_slots) > MAX_BODY_ENTRIES
+                    or any(type(slot) is not int or not 0 <= slot <= 1024 for slot in body_slots)
+                    or len(set(body_slots)) != len(body_slots)):
+                raise ValueError(f"body_slots must list 1 to {MAX_BODY_ENTRIES} different slot numbers from 0 to 1024")
+            slots = sorted(body_slots)
+        nodes = []
+        if body_nodes is not None:
+            if (not isinstance(body_nodes, list) or not body_nodes or len(body_nodes) > MAX_BODY_ENTRIES
+                    or any(not isinstance(name, str) or not name.strip() or len(name) > 64 or "\x00" in name
+                           for name in body_nodes)
+                    or len({name.casefold() for name in body_nodes}) != len(body_nodes)):
+                raise ValueError(f"body_nodes must list 1 to {MAX_BODY_ENTRIES} different node names")
+            nodes = list(body_nodes)
+        if puppet is None:
+            listing = self.key_folder(key_dir, keys)
+            direct = None
+        else:
+            listing = self.key_folder(key_dir)
+            present = {name.casefold(): name for name, _, _ in listing["files"]}
+            direct = []
+            for name in file_names("keys", keys) or []:
+                if name.casefold() not in present:
+                    raise ValueError(f"KEY folder has no regular file named {name!r}")
+                direct.append(present[name.casefold()])
+        parameters = {"model_member": model_member if packed else None, "direct_keys": direct, "body_slots": slots,
+                      "body_nodes": nodes}
+        return self.audit_job("slot_ownership", parameters, {"slot_ownership": AUDIT_STATUSES["slot_ownership"]},
+                              model=model, keys=listing, reference_model=reference, puppet=puppet,
+                              model_member=model_member if packed else None)
 
     def reseat_keys(self, model_path, key_dir, keys=None, stand_key=None, stand_frame=0.0, rest_seats=False,
                     waist_tuck=0.0025, waist_lift=0.0, check=True):
@@ -700,6 +963,74 @@ class Service:
         parameters = {"stand": seats, "waist_tuck": waist_tuck, "waist_lift": waist_lift, "check": check}
         return self.audit_job("reseat", parameters, {"reseat": AUDIT_STATUSES["reseat"]}, model=model, keys=listing,
                               reference=stand, outputs="reseated")
+
+    def audit_mats(self, mat_paths=None, mat_dir=None, model_path=None, model_member=None, cmp_path=None,
+                   sky_mats=None, check_stone_saturation=True):
+        """Audit loose MAT files, a MAT directory, or every MAT referenced by a loose/packed 3DO."""
+        flag("check_stone_saturation", check_stone_saturation)
+        sky = file_names("sky_mats", sky_mats, extension=".mat", label="MAT") or []
+        if mat_paths is None and mat_dir is None and model_path is None:
+            raise ValueError("Give mat_paths, mat_dir, or model_path")
+        if model_path is not None and mat_paths is not None:
+            raise ValueError("Give either model_path or loose mat_paths, not both")
+        cmp_file = self.source(cmp_path, ".cmp") if cmp_path is not None else None
+        checked_mats = None
+        if mat_paths is not None:
+            if not isinstance(mat_paths, list) or not mat_paths or len(mat_paths) > MAX_KEY_FILES:
+                raise ValueError(f"mat_paths must list 1 to {MAX_KEY_FILES} allowlisted .mat paths")
+            checked_mats = [self.source(p, ".mat") for p in mat_paths]
+        model, model_gob = None, None
+        packed = isinstance(model_path, str) and model_path.lower().endswith(".gob")
+        if model_path is not None:
+            if packed:
+                if (not isinstance(model_member, str) or not model_member or len(model_member) > MAX_MEMBER_NAME
+                        or "\x00" in model_member or ":" in model_member or not model_member.lower().endswith(".3do")
+                        or any(part in ("", ".", "..") for part in model_member.replace("\\", "/").split("/"))):
+                    raise ValueError("A .gob model needs model_member, the complete internal 3DO path")
+                model_gob = self.archive(model_path, model_member)
+                model = model_gob
+            else:
+                if model_member is not None:
+                    raise ValueError("model_member names a 3DO inside a .gob; model_path is not a .gob")
+                model = self.source(model_path, ".3do")
+        elif model_member is not None:
+            raise ValueError("model_member requires model_path")
+
+        mat_listing = None
+        if mat_dir is not None:
+            mat_listing = self.mat_folder(mat_dir, allow_empty=model is not None)
+        elif model is not None and not packed:
+            # For a loose 3DO with no explicit mat_dir, snapshot sibling mat/ (or model's folder) if allowlisted.
+            for candidate in (model.parent / "mat", model.parent):
+                if candidate.is_dir() and any(candidate.is_relative_to(root) for root in self.read_roots):
+                    try:
+                        listing = self.mat_folder(str(candidate), allow_empty=True)
+                    except ValueError:
+                        continue
+                    if listing["files"]:
+                        mat_listing = listing
+                        break
+
+        parameters = {
+            "model_member": model_member if packed else None,
+            "sky_mats": sky,
+            "check_stone_saturation": check_stone_saturation,
+        }
+        return self.audit_job(
+            "materials", parameters, {"materials": AUDIT_STATUSES["materials"]},
+            model=model, model_member=model_member if packed else None,
+            mats=mat_listing, mat_files=checked_mats, cmp_file=cmp_file, model_gob=model_gob,
+        )
+
+    def audit_editions(self, gob_8bit_path, gob_16bit_path, cmp_path=None):
+        """Audit paired 8-bit and 16-bit GOB editions (up to 1 GiB each) for parity and retail MAT rules."""
+        gob8 = self.gob_archive(gob_8bit_path)
+        gob16 = self.gob_archive(gob_16bit_path)
+        cmp_file = self.source(cmp_path, ".cmp") if cmp_path is not None else None
+        return self.audit_job(
+            "editions", {}, {"editions": AUDIT_STATUSES["editions"]},
+            cmp_file=cmp_file, gob_8bit=gob8, gob_16bit=gob16,
+        )
 
 
 def create_server(service):
@@ -751,39 +1082,50 @@ def create_server(service):
     @server.tool()
     def audit_segmentation(model_path: str, reference_key: str | None = None, reference_frame: float = 0.0,
                            zero_rotations: bool | None = None, key_dir: str | None = None, keys: list[str] | None = None,
-                           step: float = 2.0, geoset: int = 0, detail: str = "review") -> dict[str, Any]:
-        """Cut lint: find surface a cut left in the wrong rigid piece (ghosts) of one .3do. The reference must be the pose the pieces were cut in: the rest pose by default, or reference_key (an allowlisted .key) at reference_frame. For Red's Kyle-skeleton characters pass the stand KEY they were cut against with zero_rotations=true (stock kystand1 for Darth Lilitari; Biddy's own kystand1); reference_diagnostic reports how many joint frames differ from rest and flags a KEY that drives no model nodes. key_dir (optional, with keys as a subset) adds test poses every step frames for separation. Read audit.segmentation.status (clean, review, suspect) and findings; a finding is a lead, not a verdict."""
+                           step: float = 2.0, geoset: int = 0, detail: str = "review",
+                           to_end: bool = False) -> dict[str, Any]:
+        """Cut lint: find surface a cut left in the wrong rigid piece (ghosts) of one .3do. The reference must be the pose the pieces were cut in: the rest pose by default, or reference_key (an allowlisted .key) at reference_frame. For Red's Kyle-skeleton characters pass the stand KEY they were cut against with zero_rotations=true (stock kystand1 for Darth Lilitari; Biddy's own kystand1); reference_diagnostic reports how many joint frames differ from rest and flags a KEY that drives no model nodes. key_dir (optional, with keys as a subset) adds test poses every step frames for separation; to_end=true also samples each KEY's last interval, up to FRAMES. Read audit.segmentation.status (clean, review, suspect) and findings; a finding is a lead, not a verdict."""
         return invoke(service.audit_segmentation, model_path, reference_key, reference_frame, zero_rotations,
-                      key_dir, keys, step, geoset, detail)
+                      key_dir, keys, step, geoset, detail, to_end)
 
     @server.tool()
     def audit_articulation(model_path: str, key_dir: str, keys: list[str] | None = None, step: float = 2.0,
                            reference_key: str | None = None, reference_frame: float = 0.0,
                            zero_rotations: bool | None = None, joints: str = "derived", scale: float = 1.0,
-                           seat_offsets: bool = True, geoset: int = 0) -> dict[str, Any]:
-        """Joint-gap sweep: daylight through each joint in every sampled pose of the KEYs in key_dir (regular .key files; keys selects a subset by file name), plus each KEY's seat offsets. Counts depend on the reference pose, and reference_diagnostic compares it with rest: the rest pose by default, or reference_key at reference_frame with an explicit zero_rotations. For Red's Kyle-skeleton characters pass the stand KEY they were cut against with zero_rotations=true (stock kystand1 for Darth Lilitari; Biddy's own kystand1). joints 'kyle' uses Kyle's 15 joints; scale multiplies the anchor lengths for characters of another size. Slow: about 80 s for 91 KEYs on a 14,600-face model at step 2, after the model loads; the job stops at the configured timeout with status timeout and its progress. Use keys or a larger step for a quicker run. A count is a lead, not a verdict."""
+                           seat_offsets: bool = True, geoset: int = 0, to_end: bool = False) -> dict[str, Any]:
+        """Joint-gap sweep: daylight through each joint in every sampled pose of the KEYs in key_dir (regular .key files; keys selects a subset by file name), plus each KEY's seat offsets. Counts depend on the reference pose, and reference_diagnostic compares it with rest: the rest pose by default, or reference_key at reference_frame with an explicit zero_rotations. For Red's Kyle-skeleton characters pass the stand KEY they were cut against with zero_rotations=true (stock kystand1 for Darth Lilitari; Biddy's own kystand1). joints 'kyle' uses Kyle's 15 joints; scale multiplies the anchor lengths for characters of another size. Samples stop at FRAMES - 1; to_end=true also samples the last interval, up to FRAMES itself, the pose a KEY that holds at its end stops on (joint gaps and seat offsets). Slow: about 80 s for 91 KEYs on a 14,600-face model at step 2, after the model loads; the job stops at the configured timeout with status timeout and its progress. Use keys or a larger step for a quicker run. A count is a lead, not a verdict."""
         return invoke(service.audit_articulation, model_path, key_dir, keys, step, reference_key, reference_frame,
-                      zero_rotations, joints, scale, seat_offsets, geoset)
+                      zero_rotations, joints, scale, seat_offsets, geoset, to_end)
 
     @server.tool()
     def audit_ground(model_path: str, key_dir: str, keys: list[str] | None = None, step: float = 1.0,
                      floor: str | float = "engine", move_size: float = STOCK_MOVE_SIZE, thing_height: float = 0.0,
                      crouch_keys: list[str] | None = None, contacts: list[str | int] | None = None,
-                     travel: dict[str, list[float]] | None = None, geoset: int = 0) -> dict[str, Any]:
-        """Floor contact (below_floor, floating) and contact slip of one .3do over each KEY in key_dir played alone every step frames. floor 'engine' is where physics holds the thing: move_size and thing_height are the player template's movesize and height (stock walkplayer: 0.065 and 0), and crouch_keys play on the crouch floor. floor 'rest' is the rest pose's lowest point; a number is a height. contacts (node names or indices, such as the feet) adds slip; travel maps movement-controlled KEY names to their (x, y) direction, for example kywalkf.key [0, 1]. Jumps, falls, deaths and swims float or sink by design."""
+                     travel: dict[str, list[float]] | None = None, geoset: int = 0,
+                     to_end: bool = False) -> dict[str, Any]:
+        """Floor contact (below_floor, floating) and contact slip of one .3do over each KEY in key_dir played alone every step frames. floor 'engine' is where physics holds the thing: move_size and thing_height are the player template's movesize and height (stock walkplayer: 0.065 and 0), and crouch_keys play on the crouch floor. floor 'rest' is the rest pose's lowest point; a number is a height. contacts (node names or indices, such as the feet) adds slip; travel maps movement-controlled KEY names to their (x, y) direction, for example kywalkf.key [0, 1]. Samples stop at FRAMES - 1; to_end=true also samples the last interval, up to FRAMES itself. Jumps, falls, deaths and swims float or sink by design."""
         return invoke(service.audit_ground, model_path, key_dir, keys, step, floor, move_size, thing_height,
-                      crouch_keys, contacts, travel, geoset)
+                      crouch_keys, contacts, travel, geoset, to_end)
 
     @server.tool()
     def lint_keys(key_dir: str, keys: list[str] | None = None, model_path: str | None = None, target: str = "JKDF2",
-                  pops: bool = True) -> dict[str, Any]:
-        """Lint the KEYs in key_dir for JKDF2 or MOTS: header and track table as the engine loads them (tracks past JOINTS, out-of-order and late entries, repeated tracks) and, with pops, Euler flips, wide steps, form switches and speed spikes between entries. KEYs load the way the engine reads them, keeping tracks the strict loader refuses. model_path adds the binding audit, joints the KEY cannot drive and position jumps. Read audit.lint.status, totals and keys_flagged."""
-        return invoke(service.lint_keys, key_dir, keys, model_path, target, pops)
+                  pops: bool = True, loop_seam: bool | str = False) -> dict[str, Any]:
+        """Lint the KEYs in key_dir for JKDF2 or MOTS: header and track table as the engine loads them (tracks past JOINTS, out-of-order and late entries, repeated tracks) and, with pops, Euler flips, wide steps, form switches and speed spikes between entries. loop_seam (true, false, or 'auto') also checks looping wrap-seam discontinuities from FRAMES back to 0. KEYs load the way the engine reads them, keeping tracks the strict loader refuses. model_path adds the binding audit, joints the KEY cannot drive and position jumps. Read audit.lint.status, totals and keys_flagged."""
+        return invoke(service.lint_keys, key_dir, keys, model_path, target, pops, loop_seam)
 
     @server.tool()
     def audit_track_slots(characters: list[dict[str, Any]], custom: int | str | list[int] = 18) -> dict[str, Any]:
         """Check whether several characters' KEYs can share one pack. characters lists 2 to 8 entries {name, model_path, key_dir, keys (optional subset)}. For every KEY file name two characters both ship, custom slots (default: 18 and up, past Kyle's skeleton; 'names' for slots the models name differently; or a list of slots) that both drive differently are slot_collision, and a slot one drives where the other's model has a visible node its own KEY leaves alone is slot_intrusion."""
         return invoke(service.audit_track_slots, characters, custom)
+
+    @server.tool()
+    def audit_slot_ownership(reference_path: str, model_path: str, key_dir: str, keys: list[str] | None = None,
+                             pup_path: str | None = None, model_member: str | None = None,
+                             body_slots: list[int] | None = None,
+                             body_nodes: list[str] | None = None) -> dict[str, Any]:
+        """Slot ownership: find KEY tracks that move body geometry on model_path which the same numbered track did not move on reference_path, the .3do the KEYs were authored against (stock ky.3do for Kyle's KEYs). KEY tracks bind by slot number, so a model that puts a body joint under another slot hands that body part to someone else's animation. model_path is an allowlisted .3do, or a .gob (up to 1 GiB) with model_member, the complete internal 3DO path (3do/ky.3do); only that member is copied into the job, and inputs.model records the member's and the archive's SHA-256. With pup_path (the role's gameplay .pup) every KEY row of every mode is resolved in key_dir, and keys names KEYs to check as well, such as clips a COG plays directly; without it keys selects the KEYs to check (default: every .key file in key_dir). key_dir must be the folder the game loads those KEYs from after package precedence. body_slots and body_nodes (unique names, without case) declare target body joints on nonstandard slots. Read audit.slot_ownership.status: conflict means a track moves foreign body geometry (foreign_body_motion), review means a mesh-bearing extra branch moves with no known body joint (review_attachment), clear means neither. A track that only holds its node at the model's own bind frame is not reported."""
+        return invoke(service.audit_slot_ownership, reference_path, model_path, key_dir, keys, pup_path, model_member,
+                      body_slots, body_nodes)
 
     @server.tool()
     def reseat_keys(model_path: str, key_dir: str, keys: list[str] | None = None, stand_key: str | None = None,
@@ -792,6 +1134,19 @@ def create_server(service):
         """Reseat the KEYs in key_dir (regular .key files; keys selects a subset) for one .3do: the hip piece and the seated joints (shoulders, forearms, hands, neck, head) go back on the seats that stock KEYs push them off. No rotation changes, and the torso and legs stay where the KEY put them. Seats come from stand_key (an allowlisted .key, usually the stand KEY kystand1.key) at stand_frame, or with rest_seats=true from the model's rest positions, only when its rest pose matches the stand KEY. waist_tuck (JK units) is the most of a leftover thigh push that goes to the waist as an overlap; waist_lift (default 0; Lilivane R3 used 0.0015) lets the hip follow the torso up where a waist gap is left and opens the hip joints as much. Reseated copies are written only for KEYs that change, only inside the job directory (job/reseated); inputs are never changed. outputs lists each written file with the size and SHA-256 the server checked. Install only the written files, after review. Reseating stock KEYs changes them for every model in that install. check poses each written KEY against its source; audit.reseat.status fail means a written KEY failed and must not be installed. The check does not show that joints close: run audit_articulation before and after on the same KEYs and step. Kyle's hip layout only (k_hip, k_torso, k_lthigh, k_rthigh and the seated joints, each named once); run it before adding custom tracks that move the hip's frames."""
         return invoke(service.reseat_keys, model_path, key_dir, keys, stand_key, stand_frame, rest_seats,
                       waist_tuck, waist_lift, check)
+
+    @server.tool()
+    def audit_mats(mat_paths: list[str] | None = None, mat_dir: str | None = None, model_path: str | None = None,
+                   model_member: str | None = None, cmp_path: str | None = None,
+                   sky_mats: list[str] | None = None, check_stone_saturation: bool = True) -> dict[str, Any]:
+        """Audit loose MATs, a MAT folder, or every MAT referenced by a loose or GOB-packed 3DO for retail JK/MotS defects: >4 mip levels (retail 16-bit crash), >256x256 dimensions, sky MAT mips > 1 (for sky_mats), palette index 0 leakage on opaque 8-bit MATs across all mips, CMP fullbright leakage, RGB565 pink-tinted neutral greys, per-mip saturation outliers on muted stone, and 8-bit CMP light-table hue collapse at 0.5/0.6 light. Read audit.materials.status (clear, review, incompatible) and findings."""
+        return invoke(service.audit_mats, mat_paths, mat_dir, model_path, model_member, cmp_path,
+                      sky_mats, check_stone_saturation)
+
+    @server.tool()
+    def audit_editions(gob_8bit_path: str, gob_16bit_path: str, cmp_path: str | None = None) -> dict[str, Any]:
+        """Audit paired 8-bit and 16-bit GOB editions (up to 1 GiB each): verifies identical entry sets, byte-identical non-MAT files (JKL, 3DO, KEY, PUP, DAT, CMP, etc.), 8-bit MATs in the 8-bit GOB, 16-bit opaque MATs in the 16-bit GOB, shared byte-identical 8-bit color-keyed MATs, and retail <=4-mip / <=256x256 / neutral-grey rules. Read audit.editions.status (clear, review, incompatible) and findings."""
+        return invoke(service.audit_editions, gob_8bit_path, gob_16bit_path, cmp_path)
 
     return server
 

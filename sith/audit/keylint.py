@@ -39,10 +39,13 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from ..key.key import KeyFlag
 from ..key.keyEuler import eulerTwin, nearestEuler, unwrapEuler
 from ..key.modelBinding import DETAIL_LIMIT, auditModelKey, keyTargetFindings
 from ..model.model3do import Mesh3doNodeType
 from .pose import PoseLayer, keyTrack, nodeTypeValue, poseModel, restPose
+
+_NON_LOOPING_KEY_FLAGS = int(KeyFlag.NoLoop) | int(KeyFlag.PauseOnLastFrame) | int(KeyFlag.FadeOutAndNoLoop)
 
 __all__ = [
     'RECOMMENDED_JOINTS', 'PopLimits', 'Character', 'rotationAngle', 'lintKeyHeader',
@@ -401,7 +404,7 @@ def _modelHeight(model) -> float:
 
 def scanKeyPops(key, model=None, *, limits: PopLimits = PopLimits(), nodes=None,
                 baseLayers: Sequence[PoseLayer] = (), lowPri: int = 1,
-                highPri: Optional[int] = None) -> dict:
+                highPri: Optional[int] = None, loopSeam=False) -> dict:
     """Find pops at and between KEY entries: motion the engine plays that no entry describes.
 
     From each entry the engine moves a track with that entry's own deltas until the next entry,
@@ -426,6 +429,11 @@ def scanKeyPops(key, model=None, *, limits: PopLimits = PopLimits(), nodes=None,
     - ``velocity_spike``: the joint turns ``spikeRatio`` times faster than its neighbours (see
       ``PopLimits``). Spikes inside a flagged flip or wide step, or across an ``entry_jump``
       whose rotation jumps, are not reported again.
+    - ``loop_wrap_seam`` (when ``loopSeam=True``, or ``loopSeam='auto'`` on KEYs whose header
+      flags do not set NoLoop/PauseOnLastFrame/FadeOutAndNoLoop): the joint snaps when wrapping
+      from ``FRAMES`` back to frame ``0`` (rotation > ``entryAngle`` or position >
+      ``entryDistance``). ``loop_form_switch`` flags a continuous wrap that switches Euler form
+      by at least ``formJump`` degrees.
 
     With a model, the KEY is posed with ``sith.audit.pose`` on top of ``baseLayers`` (held at
     their own frames) at priorities ``lowPri``/``highPri``. Each node's mesh-frame origin is
@@ -441,14 +449,20 @@ def scanKeyPops(key, model=None, *, limits: PopLimits = PopLimits(), nodes=None,
     motion its entries describe. Tracks whose entries are not in increasing frame order are
     listed in ``tracks_skipped``; ``lintKeyHeader`` reports them.
     """
+    if isinstance(loopSeam, bool):
+        checkLoop = loopSeam
+    elif loopSeam == 'auto':
+        checkLoop = not bool(int(getattr(key, 'flags', 0)) & _NON_LOOPING_KEY_FLAGS)
+    else:
+        raise ValueError("loopSeam must be True, False, or 'auto'")
     total = float(key.numFrames)
     fps = float(key.fps)
     if not total >= 1 or not fps > 0:
         raise ValueError('KEY frame count and FPS must be positive to scan for pops')
     times = _grid(total, limits.step)
     report = {'key': _name(key.name), 'frames': int(key.numFrames), 'fps': fps,
-              'limits': asdict(limits), 'tracks_scanned': 0, 'tracks_skipped': [],
-              'nodes_scanned': 0}
+              'limits': asdict(limits), 'loop_seam_checked': checkLoop,
+              'tracks_scanned': 0, 'tracks_skipped': [], 'nodes_scanned': 0}
     found = _Findings()
 
     tracks = {}
@@ -515,6 +529,31 @@ def scanKeyPops(key, model=None, *, limits: PopLimits = PopLimits(), nodes=None,
                 found.add(1, 'form_switch', index=index, key_name=name, entry=i,
                           frame=round(float(frames[i]), 4),
                           component_change=round(float(shift.max()), 3))
+
+        # (a2) Looping wrap-seam check (FRAMES -> 0 discontinuity).
+        if checkLoop and len(frames):
+            beforeTotal = np.flatnonzero(frames < total)
+            last = int(beforeTotal[-1]) if len(beforeTotal) else 0
+            span = max(0.0, total - float(frames[last]))
+            wrapOrient = orient[last] + delta[last] * span
+            wrapPos = position[last] + velocity[last] * span
+            wrapAngle = rotationAngle(wrapOrient, orient[0])
+            wrapDistance = float(np.linalg.norm(wrapPos - position[0]))
+            if wrapAngle > limits.entryAngle or wrapDistance > limits.entryDistance:
+                nearest = np.array(nearestEuler(wrapOrient, orient[0]))
+                form = None
+                if np.sum(np.abs(nearest - wrapOrient)) < np.sum(np.abs(orient[0] - wrapOrient)) - 1e-6:
+                    twin = np.array(unwrapEuler(wrapOrient, eulerTwin(orient[0])))
+                    form = 'twin' if np.allclose(nearest, twin) else 'turn'
+                found.add(1, 'loop_wrap_seam', index=index, key_name=name,
+                          frame=round(total, 4), wrap_to_frame=0.0,
+                          angle=round(wrapAngle, 3), distance=round(wrapDistance, 6), form=form)
+            else:
+                shift = np.abs(np.array(unwrapEuler(wrapOrient, orient[0])) - wrapOrient)
+                if float(shift.max()) >= limits.formJump:
+                    found.add(1, 'loop_form_switch', index=index, key_name=name,
+                              frame=round(total, 4), wrap_to_frame=0.0,
+                              component_change=round(float(shift.max()), 3))
 
         # (b) Angular speed per sample interval, against its neighbours.
         rot = _rotations(_trackRotations(arrays, times))

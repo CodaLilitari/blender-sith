@@ -262,7 +262,15 @@ class ExportMat(bpy.types.Operator, ExportHelper):
     )
     generate_mipmaps: bpy.props.BoolProperty(
         name='Generate Mipmaps', default=True,
-        description='Generate a complete alpha-aware mip chain down to 1x1 for standard MAT output',
+        description='Generate up to four levels including the base, stopping when either dimension reaches one pixel',
+    )
+    max_mips: bpy.props.IntProperty(
+        name='Max Mip Levels', default=4, min=1, max=4,
+        description='Maximum mip levels including the base: 4 for JK/MotS retail safety, 1 for sky textures so distant skies never drop to a tiny mip',
+    )
+    neutral_greys: bpy.props.BoolProperty(
+        name='Neutral RGB565 Greys', default=True,
+        description='Keep neutral greys unbiased in RGB 565 by choosing the 6-bit green value decoding closest to 5-bit red and blue',
     )
     overwrite_existing: bpy.props.BoolProperty(
         name='Overwrite Existing MAT', default=False, update=_on_mat_overwrite_update,
@@ -289,8 +297,12 @@ class ExportMat(bpy.types.Operator, ExportHelper):
             layout.prop(self, 'cmp_file')
             layout.prop(self, 'dither')
             layout.prop(self, 'avoid_fullbright')
+        if self.encoding == 'RGB565' and self.target != 'GRIM':
+            layout.prop(self, 'neutral_greys')
         if self.target != 'GRIM':
             layout.prop(self, 'generate_mipmaps')
+            if self.generate_mipmaps:
+                layout.prop(self, 'max_mips')
         layout.prop(self, 'overwrite_existing')
 
     def invoke(self, context, event):
@@ -324,7 +336,9 @@ class ExportMat(bpy.types.Operator, ExportHelper):
                                 overwrite=self.overwrite_existing, generateMipmaps=self.generate_mipmaps,
                                 grim=self.target == 'GRIM', warnings=warnings,
                                 dither=getattr(self, 'dither', False) and self.encoding == 'INDEXED',
-                                avoidFullbright=getattr(self, 'avoid_fullbright', False) and self.encoding == 'INDEXED')
+                                avoidFullbright=getattr(self, 'avoid_fullbright', False) and self.encoding == 'INDEXED',
+                                maxMips=getattr(self, 'max_mips', 4),
+                                neutralGreys=getattr(self, 'neutral_greys', True))
         except (ImportError, OSError, ReferenceError, RuntimeError, ValueError) as error:
             self.report({'ERROR'}, f'Cannot export MAT: {error}')
             return {'CANCELLED'}
@@ -655,6 +669,18 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
         default     = False,
     )
 
+    classic_scalar_21: bpy.props.BoolProperty(
+        name        = 'Strict Classic 2.1 Scalar',
+        description = 'Write classic text 3DO 2.1 with scalar vertex intensity rows and no Grim SHADOW lines, so RED model-native tools accept the export directly',
+        default     = False,
+    )
+
+    sort_walkable_faces_first: bpy.props.BoolProperty(
+        name        = 'Sort Walkable Faces First',
+        description = 'Write horizontal top faces (normal.z > 0.8) first in each mesh so retail collide=3 floor queries hit standable tops before side faces',
+        default     = False,
+    )
+
     export_textures: bpy.props.BoolProperty(
         name='Export Textures to MAT', default=False,
         description='Write the model\'s image textures and all bound cels to the MAT directory. Exports image pixels, not procedural shaders or preview lighting',
@@ -670,7 +696,15 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
     )
     texture_mipmaps: bpy.props.BoolProperty(
         name='Generate Mipmaps', default=True,
-        description='Generate a complete smaller-image chain down to 1x1, with alpha-aware area filtering',
+        description='Generate up to four levels including the base, stopping when either dimension reaches one pixel',
+    )
+    texture_max_mips: bpy.props.IntProperty(
+        name='Max Mip Levels', default=4, min=1, max=4,
+        description='Maximum mip levels including the base: 4 for JK/MotS retail safety, 1 for sky textures',
+    )
+    texture_neutral_greys: bpy.props.BoolProperty(
+        name='Neutral RGB565 Greys', default=True,
+        description='Keep neutral greys unbiased in RGB 565 output and 16-bit editions',
     )
     overwrite_textures: bpy.props.BoolProperty(
         name='Overwrite Existing MAT Files', default=False,
@@ -711,6 +745,9 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
         layout.prop(self, 'detail_levels')
         if self.version == Model3doFileVersion.Version2_1.name:
             layout.prop(self, 'fail_over_budget')
+        if not grim:
+            layout.prop(self, 'classic_scalar_21')
+        layout.prop(self, 'sort_walkable_faces_first')
         layout.prop(self, 'export_textures')
         if self.export_textures:
             textures = layout.column()
@@ -727,8 +764,12 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
                 textures.prop(self, 'texture_cmp_file')
                 textures.prop(self, 'texture_dither')
                 textures.prop(self, 'texture_avoid_fullbright')
+            if not grim and (editions or self.texture_encoding == 'RGB565'):
+                textures.prop(self, 'texture_neutral_greys')
             if not grim:
                 textures.prop(self, 'texture_mipmaps')
+                if self.texture_mipmaps:
+                    textures.prop(self, 'texture_max_mips')
             textures.prop(self, 'overwrite_textures')
 
     def invoke(self, context, event):
@@ -774,7 +815,11 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
                       textureDither=dither, textureEditions=editions,
                       textureDirectory8bit=getattr(self, 'texture_directory_8bit', 'mat8'),
                       textureDirectory16bit=getattr(self, 'texture_directory_16bit', 'mat16'),
-                      textureAvoidFullbright=avoidFullbright)
+                      textureAvoidFullbright=avoidFullbright,
+                      textureMaxMips=getattr(self, 'texture_max_mips', 4),
+                      textureNeutralGreys=getattr(self, 'texture_neutral_greys', True),
+                      classicScalar21=getattr(self, 'classic_scalar_21', False) and version != Model3doFileFormat.GrimFandango,
+                      sortWalkableFacesFirst=getattr(self, 'sort_walkable_faces_first', False))
         except (AssertionError, ImportError, ValueError, OSError, RuntimeError) as e:
             print(f"\nAn exception was encountered while exporting object '{self.obj.name}' to 3DO format!\nError: {e}")
             self.report({'ERROR'}, f'Error: {e}')
@@ -897,6 +942,12 @@ class ExportKey(bpy.types.Operator, ExportHelper):
         precision   = 6
     )
 
+    pad_joints_64: bpy.props.BoolProperty(
+        name        = 'Pad JOINTS to 64',
+        description = 'Write JOINTS 64 in text KEY headers while keeping NODES and tracks intact, preventing retail rdPuppet_BuildJointMatrices out-of-bounds reads',
+        default     = False,
+    )
+
     obj   = None
 
     def draw(self, context):
@@ -907,6 +958,8 @@ class ExportKey(bpy.types.Operator, ExportHelper):
         types_layout.label(text='High Priority Node(s)')
         types_layout.prop(self, 'node_types', text='')
         layout.prop(self, 'fps')
+        if self.target != 'GRIM':
+            layout.prop(self, 'pad_joints_64')
 
     def invoke(self, context, event):
         self.flags       = context.scene.sith_key_flags
@@ -946,7 +999,8 @@ class ExportKey(bpy.types.Operator, ExportHelper):
             # The custom getter returns a default without storing it. Only a
             # value written by the setter is an explicit dialog/script override.
             nodeTypes = self.node_types if 'node_types' in self.properties else scene.sith_key_types
-            exportKey(self.obj, scene, self.filepath, target=self.target, fps=fps, flags=flags, nodeTypes=nodeTypes)
+            exportKey(self.obj, scene, self.filepath, target=self.target, fps=fps, flags=flags, nodeTypes=nodeTypes,
+                      padJoints64=getattr(self, 'pad_joints_64', False) and self.target != 'GRIM')
         except (AssertionError, ValueError, OSError, RuntimeError) as e:
             print(f"\nAn exception was encountered while exporting animation data of object '{self.obj.name}' to KEY file format!\nError: {e}")
             self.report({'ERROR'}, f'Error: {e}')
@@ -1379,6 +1433,12 @@ class AuditFiles(bpy.types.Operator, ImportHelper):
         min         = 0.25,
         max         = 100.0,
     )
+    to_end: bpy.props.BoolProperty(
+        name        = 'Through Last Frame',
+        description = "Also sample each KEY's last interval, up to FRAMES itself: the pose a KEY that holds at its end stops on. "
+                      'Off stops at FRAMES - 1, as earlier reports did',
+        default     = False,
+    )
     joint_gaps: bpy.props.BoolProperty(
         name        = 'Joint Gaps',
         description = 'Lines of sight through each joint in every sampled pose (sith.audit.articulation). The slowest check',
@@ -1450,6 +1510,7 @@ class AuditFiles(bpy.types.Operator, ImportHelper):
         keys.prop(self, 'key_directory')
         keys.prop(self, 'key_files')
         keys.prop(self, 'step')
+        keys.prop(self, 'to_end')
         checks = layout.box().column()
         checks.label(text='Checks')
         for name in ('joint_gaps', 'seat_offsets', 'floor_contact', 'key_lint'):
@@ -1519,7 +1580,7 @@ class AuditFiles(bpy.types.Operator, ImportHelper):
                   f'KEYs: {len(keys)} read' + (f', {len(skipped)} could not be read' if skipped else ''),
                   *(f'  not read: {line}' for line in skipped),
                   f"Reference: {reference.description if reference is not None else 'rest pose'}",
-                  f'Step: {self.step:g} frames', '']
+                  f'Step: {self.step:g} frames' + (', through the last frame' if self.to_end else ''), '']
         name = modelPath.name
         results = []
 
@@ -1531,7 +1592,7 @@ class AuditFiles(bpy.types.Operator, ImportHelper):
             raise ValueError('No KEY could be read: ' + '; '.join(skipped[:3]))
         wm = context.window_manager
         if self.joint_gaps:
-            total = sum(len(keyFrameTimes(key, self.step)) for key in keys.values())
+            total = sum(len(keyFrameTimes(key, self.step, toEnd=self.to_end)) for key in keys.values())
             done = [0]
 
             def onPose(keyName, frame, joints):
@@ -1540,7 +1601,8 @@ class AuditFiles(bpy.types.Operator, ImportHelper):
 
             wm.progress_begin(0, max(total, 1))
             try:
-                report = articulation.auditArticulation(model, keys, step=self.step, reference=reference, onPose=onPose)
+                report = articulation.auditArticulation(model, keys, step=self.step, reference=reference, onPose=onPose,
+                                                        toEnd=self.to_end)
             finally:
                 wm.progress_end()
             diagnostic = report['reference_diagnostic']
@@ -1555,7 +1617,7 @@ class AuditFiles(bpy.types.Operator, ImportHelper):
                     lines.append(f"{f['joint']}: not measured ({f['reason']})")
             finish('Joint Gaps', report, lines + ['', report['reading']])
         if self.seat_offsets:
-            report = articulation.seatOffsets(model, keys, reference=reference)
+            report = articulation.seatOffsets(model, keys, reference=reference, toEnd=self.to_end)
             lines = [f"Status: {report['status']}", '']
             lines += [f"{f['key']}: {f['name']} {f['offset']:.6f} at frame {f['frame']:g}" for f in report['findings']]
             finish('Seat Offsets', report, lines)
@@ -1563,10 +1625,10 @@ class AuditFiles(bpy.types.Operator, ImportHelper):
             standing = ground.thingFloorHeight(model, self.move_size)
             crouching = ground.thingFloorHeight(model, self.move_size, crouching=True)
             crouch = {part.strip().casefold() for part in self.crouch_keys.split(',') if part.strip()}
-            sequences = [ground.keySequence(key, self.step, name=keyName,
+            sequences = [ground.keySequence(key, self.step, name=keyName, toEnd=self.to_end,
                                             floor=crouching if keyName.casefold() in crouch else None)
                          for keyName, key in keys.items()]
-            report = ground.auditFloorContact(model, sequences, floor=standing, step=self.step)
+            report = ground.auditFloorContact(model, sequences, floor=standing, step=self.step, toEnd=self.to_end)
             lines = [f"Status: {report['status']}", f'Floor: z = {standing:.6f}; crouch floor: z = {crouching:.6f}', '']
             for f in report['findings']:
                 size = f.get('depth', f.get('height'))
@@ -1603,6 +1665,144 @@ class AuditFiles(bpy.types.Operator, ImportHelper):
             report = {'status': overall, 'target': self.lint_target, 'keys': perKey}
             finish('KEY Lint', report, [f'Status: {overall}', ''] + (rows or ['No findings.']))
         return results
+
+
+def _named_list(value: str):
+    """The non-empty, trimmed parts of a comma-separated field."""
+    return [part.strip() for part in value.split(',') if part.strip()]
+
+
+class AuditSlotOwnership(bpy.types.Operator, ImportHelper):
+    """Check which body geometry each KEY track moves on a model and did not move on the 3DO the KEYs were authored against (sith.audit.slotownership). KEY tracks bind by slot number, so a model that puts a body joint under another slot hands that body part to someone else's animation. Reads the files only and writes the report to a Text datablock"""
+    bl_idname    = 'sith.audit_slot_ownership'
+    bl_label     = 'Slot Ownership'
+    filename_ext = '.3do'
+
+    filter_glob: bpy.props.StringProperty(
+        default = '*.3do;*.gob',
+        options = {'HIDDEN'}
+    )
+    model_member: bpy.props.StringProperty(
+        name        = 'Model in GOB',
+        description = 'When the selected file is a GOB: the complete internal path of the 3DO, such as 3do/ky.3do',
+    )
+    reference_model: bpy.props.StringProperty(
+        name        = 'Reference 3DO',
+        description = "The 3DO the KEYs were authored against: stock ky.3do for Kyle's KEYs",
+        subtype     = 'FILE_PATH',
+    )
+    puppet: bpy.props.StringProperty(
+        name        = 'Puppet',
+        description = "The gameplay PUP of this role. Every KEY row of every mode is checked. Blank checks the KEY Files only",
+        subtype     = 'FILE_PATH',
+    )
+    key_directory: bpy.props.StringProperty(
+        name        = 'KEY Folder',
+        description = "Folder the game loads these KEYs from, after package precedence. Blank uses the 'key' folder beside the selected file",
+        subtype     = 'DIR_PATH',
+    )
+    key_files: bpy.props.StringProperty(
+        name        = 'KEY Files',
+        description = 'Comma-separated KEY file names in the KEY Folder. With a Puppet: KEYs to check as well, such as clips a COG plays directly. '
+                      'Without one: the KEYs to check, and blank checks every .key file in the folder',
+    )
+    body_nodes: bpy.props.StringProperty(
+        name        = 'Body Nodes',
+        description = 'Comma-separated names of nodes of the model that carry body geometry on nonstandard slots. Each name must match one node',
+    )
+    body_slots: bpy.props.StringProperty(
+        name        = 'Body Slots',
+        description = 'Comma-separated slot numbers of such nodes',
+    )
+
+    def draw(self, context):
+        layout = self.layout
+        model = layout.box().column()
+        model.label(text='Models')
+        model.prop(self, 'model_member')
+        model.prop(self, 'reference_model')
+        keys = layout.box().column()
+        keys.label(text='KEYs')
+        keys.prop(self, 'puppet')
+        keys.prop(self, 'key_directory')
+        keys.prop(self, 'key_files')
+        body = layout.box().column()
+        body.label(text='Declared Body')
+        body.prop(self, 'body_nodes')
+        body.prop(self, 'body_slots')
+
+    def execute(self, context):
+        if not self.filepath or not os.path.isfile(self.filepath) or not self.filepath.lower().endswith(('.3do', '.gob')):
+            self.report({'ERROR'}, 'Select an existing .3do or .gob file')
+            return {'CANCELLED'}
+        try:
+            report, text = self._audit(Path(self.filepath))
+        except (AssertionError, ValueError, OSError, EOFError, TypeError) as error:
+            self.report({'ERROR'}, f'Cannot audit slot ownership: {error}')
+            return {'CANCELLED'}
+        counts = {}
+        for finding in report['findings']:
+            counts[finding['classification']] = counts.get(finding['classification'], 0) + 1
+        found = ', '.join(f'{total} {code}' for code, total in sorted(counts.items())) or 'no findings'
+        self.report({'WARNING'} if report['status'] != 'clear' else {'INFO'},
+                    f"Slot ownership: {report['status']} ({found}) over {report['keys_checked']} KEYs. Report: '{text.name}'")
+        return {'FINISHED'}
+
+    def _audit(self, modelPath: Path):
+        from .audit.slotownership import auditFiles
+
+        packed = modelPath.suffix.casefold() == '.gob'
+        member = self.model_member.strip()
+        if packed and not member:
+            raise ValueError('Give Model in GOB, the complete internal path of the 3DO, such as 3do/ky.3do')
+        if not packed and member:
+            raise ValueError('Model in GOB names a 3DO inside a GOB; the selected file is a 3DO')
+        if not self.reference_model.strip():
+            raise ValueError('Give the Reference 3DO, the model the KEYs were authored against')
+        reference = Path(bpy.path.abspath(self.reference_model))
+        if not reference.is_file():
+            raise ValueError(f'Reference 3DO not found: {reference}')
+        folder = Path(bpy.path.abspath(self.key_directory)) if self.key_directory else modelPath.parent / 'key'
+        if not folder.is_dir():
+            raise ValueError(f'KEY folder not found: {folder}')
+        puppet = None
+        if self.puppet.strip():
+            puppet = Path(bpy.path.abspath(self.puppet))
+            if not puppet.is_file():
+                raise ValueError(f'Puppet not found: {puppet}')
+        # With a puppet the named KEYs are extra; without one a blank field means the whole folder.
+        direct = _audit_key_paths(folder, self.key_files) if (puppet is None or self.key_files.strip()) else []
+        if puppet is None and not direct:
+            raise ValueError(f'The KEY folder has no .key files: {folder}')
+        slots = []
+        for part in _named_list(self.body_slots):
+            if not part.isdecimal():
+                raise ValueError(f"Body Slots holds slot numbers, not '{part}'")
+            slots.append(int(part))
+        report = auditFiles(reference, modelPath, puppet, folder if puppet is not None else None, direct, slots,
+                            member if packed else None, _named_list(self.body_nodes))
+
+        target = f'{modelPath} : {member}' if packed else str(modelPath)
+        used = sum(1 for entry in report['keys'].values() if entry['uses'])
+        lines = [f'Model: {target}', f'Reference 3DO: {reference}', f"Puppet: {puppet if puppet is not None else 'none'}",
+                 f'KEY folder: {folder}',
+                 f"KEYs: {report['keys_checked']} checked ({used} from the puppet, {report['keys_checked'] - used} named)",
+                 'Declared body: ' + (', '.join(f"{row['name']} ({row['slot']})" for row in report['declared_body_slots'])
+                                      or 'none'), '',
+                 f"Status: {report['status']}", '']
+        for f in report['findings']:
+            moved = ', '.join(map(str, f['new_body_slots'])) or 'none'
+            lines.append(f"{f['key']}: slot {f['slot']} ({f['key_label']}, here {f['target_node']}): "
+                         f"{f['classification']}; body slots it now moves: {moved}")
+        if not report['findings']:
+            lines.append('No findings.')
+        lines += ['', 'conflict: a track moves body geometry it did not move on the reference (foreign_body_motion). '
+                      'review: a mesh-bearing extra branch moves with no known body joint (review_attachment). '
+                      "A track that only holds its node at the model's own bind frame is not reported."]
+        # A GOB can hold one file name in two folders, so a packed model's report is named by its whole path.
+        name = member.replace('\\', '/') if packed else modelPath.name
+        text = _audit_text(f'{name} - Slot Ownership', _audit_document('Slot Ownership', lines, report))
+        return report, text
 
 
 def _reseat_output_folder(value: str, keyFolder: Path, paths) -> Path:
@@ -1799,7 +1999,7 @@ class ReseatKeys(bpy.types.Operator, ImportHelper):
 
 
 class SithAuditPanel(bpy.types.Panel):
-    """Native model and KEY audits for the active model or for files, and the KEY reseat pass"""
+    """Native model and KEY audits for the active model or for files, the slot-ownership check and the KEY reseat pass"""
     bl_idname      = 'VIEW3D_PT_sith_audits'
     bl_label       = 'Sith Audits'
     bl_space_type  = 'VIEW_3D'
@@ -1814,6 +2014,7 @@ class SithAuditPanel(bpy.types.Panel):
         row.operator(ColourPieces.bl_idname, icon='COLOR')
         row.operator(RestoreColours.bl_idname, icon='LOOP_BACK')
         layout.operator(AuditFiles.bl_idname, icon='FILE_FOLDER')
+        layout.operator(AuditSlotOwnership.bl_idname, icon='CON_ARMATURE')
         layout.operator(ReseatKeys.bl_idname, icon='KEYINGSET')
         layout.label(text='Reports open in the Text Editor')
 
@@ -2024,6 +2225,7 @@ classes = (
     ColourPieces,
     RestoreColours,
     AuditFiles,
+    AuditSlotOwnership,
     ReseatKeys,
     SithAuditPanel,
 )

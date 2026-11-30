@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -79,6 +80,45 @@ def key_text(tracks, joints=2, frames=10):
 def lift_key(lift, start=2):
     """The upper box seated until ``start``, then lifted by ``lift`` along +z."""
     return key_text([(0, [(0, (0, 0, 0))]), (1, [(0, (0, 0, 0)), (start, (0, 0, lift))])])
+
+
+def end_lift_key(lift, node=1, frames=10):
+    """``node`` on its seat at every whole frame, then moved ``lift`` along +z over the last interval.
+
+    The last entry sits at ``FRAMES - 1`` and its delta carries the move, so only a sample at
+    ``FRAMES`` itself shows it: the pose a KEY that holds at its end stops on.
+    """
+    lines = ["# Synthetic test KEY", "SECTION: HEADER", "FLAGS 0x0", "TYPE 0x0", f"FRAMES {frames}", "FPS 15",
+             "JOINTS 2", "SECTION: KEYFRAME NODES", "NODES 2"]
+    for index in (0, 1):
+        rate = lift if index == node else 0.0
+        lines += [f"NODE {index}", f"MESH NAME n{index}", "ENTRIES 2", "0: 0 0x0 0 0 0 0 0 0\n   0 0 0 0 0 0",
+                  f"1: {frames - 1} 0x1 0 0 0 0 0 0\n   0 0 {rate!r} 0 0 0"]
+    return "\n".join(lines) + "\n"
+
+
+# The slot-ownership fixtures: the KEYs' own rig, and a model that hangs its torso from an extra slot.
+OWNER_RIG = [("root", -1, -1, (0, 0, 0)), ("hip", 0, 0, (0, 0, 0)), ("torso", 0, 1, (0, 0, 0))]
+PICKER_RIG = [("root", -1, -1, (0, 0, 0)), ("hip", 0, 0, (0, 0, 0)), ("torso", 3, 1, (0, 0, 0)),
+              ("carrier", 0, -1, (0, 0, 0))]
+
+
+def rig_text(nodes):
+    return model_text([("lower", *box((-R, -D, -H), (R, D, O))), ("upper", *box((-R, -D, -O), (R, D, H)))], nodes)
+
+
+def slot_key(slot, offset):
+    """One track on ``slot`` that holds its node ``offset`` along +x from the origin."""
+    return key_text([(slot, [(0, (offset, 0, 0))])], joints=slot + 1)
+
+
+def gob_bytes(members):
+    """A JK/MotS version 20 GOB of (internal name, payload) members."""
+    data, index = bytearray(), bytearray()
+    for name, payload in members:
+        index += struct.pack("<II128s", 12 + len(data), len(payload), name.encode())
+        data += payload
+    return struct.pack("<4sII", b"GOB ", 20, 12 + len(data)) + bytes(data) + struct.pack("<I", len(members)) + bytes(index)
 
 
 # Kyle's layout, which the KEY reseat pass needs: the hip and the torso's carrier hang from the
@@ -181,7 +221,7 @@ class ServiceTests(unittest.TestCase):
     def test_info_does_not_launch_runtime(self):
         info = self.service.info()
         self.assertEqual(info["transport"], "stdio")
-        self.assertEqual(len(info["tools"]), 13)
+        self.assertEqual(len(info["tools"]), 16)
         self.assertTrue(set(server.AUDIT_TOOLS) <= set(info["tools"]))
         self.assertIn("No game-runtime compatibility claim", info["limits"])
         self.assertTrue(any("human or a game test" in line for line in info["limits"]))
@@ -487,6 +527,9 @@ class AuditInputTests(unittest.TestCase):
     def test_parameters_are_checked_before_job_creation(self):
         model, keys, stand = str(self.model), str(self.keys), str(self.keys / "A.key")
         two = [{"name": "A", "model_path": model, "key_dir": keys}, {"name": "B", "model_path": model, "key_dir": keys}]
+        (self.read / "pack.gob").write_bytes(gob_bytes([("3do\\a.3do", b"")]))
+        (self.read / "role.pup").write_text("Mode=0\nstand A.key 0 0 0\n")
+        gob, pup = str(self.read / "pack.gob"), str(self.read / "role.pup")
         calls = [
             ("target must be one of", lambda: self.service.audit_budget(model, "IJIM2")),
             ("must be a .3do file", lambda: self.service.audit_budget(stand)),
@@ -504,6 +547,10 @@ class AuditInputTests(unittest.TestCase):
              lambda: self.service.audit_articulation(model, keys, reference_key=stand, zero_rotations=1)),
             ("must be a .key file", lambda: self.service.audit_articulation(model, keys, reference_key=model, zero_rotations=True)),
             ("give key_dir", lambda: self.service.audit_segmentation(model, keys=["A.key"])),
+            ("to_end samples the test poses", lambda: self.service.audit_segmentation(model, to_end=True)),
+            ("to_end must be true or false", lambda: self.service.audit_segmentation(model, key_dir=keys, to_end=1)),
+            ("to_end must be true or false", lambda: self.service.audit_articulation(model, keys, to_end="yes")),
+            ("to_end must be true or false", lambda: self.service.audit_ground(model, keys, to_end=None)),
             ("detail must be one of", lambda: self.service.audit_segmentation(model, detail="all")),
             ("floor must be", lambda: self.service.audit_ground(model, keys, floor="moon")),
             ("use floor='engine'", lambda: self.service.audit_ground(model, keys, floor="rest", crouch_keys=["A.key"])),
@@ -522,6 +569,23 @@ class AuditInputTests(unittest.TestCase):
             ("Each character is", lambda: self.service.audit_track_slots([two[0], {**two[1], "x": 1}])),
             ("custom must be", lambda: self.service.audit_track_slots(two, custom="all")),
             ("custom slots must be", lambda: self.service.audit_track_slots(two, custom=[-1])),
+            ("must be a .3do file", lambda: self.service.audit_slot_ownership(stand, model, keys)),
+            ("must be a .3do file", lambda: self.service.audit_slot_ownership(model, stand, keys)),
+            ("needs model_member", lambda: self.service.audit_slot_ownership(model, gob, keys)),
+            ("needs model_member", lambda: self.service.audit_slot_ownership(model, gob, keys, model_member="../a.3do")),
+            ("needs model_member", lambda: self.service.audit_slot_ownership(model, gob, keys, model_member="3do/a.key")),
+            ("needs model_member", lambda: self.service.audit_slot_ownership(model, gob, keys, model_member="c:/a.3do")),
+            ("model_path is not a .gob",
+             lambda: self.service.audit_slot_ownership(model, model, keys, model_member="3do/a.3do")),
+            ("must be a .pup file", lambda: self.service.audit_slot_ownership(model, model, keys, pup_path=model)),
+            ("body_slots must list", lambda: self.service.audit_slot_ownership(model, model, keys, body_slots=[1, 1])),
+            ("body_slots must list", lambda: self.service.audit_slot_ownership(model, model, keys, body_slots=[True])),
+            ("body_nodes must list", lambda: self.service.audit_slot_ownership(model, model, keys, body_nodes=[" "])),
+            ("body_nodes must list",
+             lambda: self.service.audit_slot_ownership(model, model, keys, body_nodes=["hip", "HIP"])),
+            ("no regular file named",
+             lambda: self.service.audit_slot_ownership(model, model, keys, keys=["missing.key"], pup_path=pup)),
+            ("no regular file named", lambda: self.service.audit_slot_ownership(model, model, keys, keys=["missing.key"])),
             ("Give stand_key", lambda: self.service.reseat_keys(model, keys)),
             ("not both", lambda: self.service.reseat_keys(model, keys, stand_key=stand, rest_seats=True)),
             ("stand_frame needs stand_key", lambda: self.service.reseat_keys(model, keys, rest_seats=True, stand_frame=2.0)),
@@ -732,6 +796,151 @@ class AuditJobTests(unittest.TestCase):
         self.assertEqual([c["name"] for c in result["inputs"]["characters"]], ["First", "Second"])
         self.assertEqual(result["inputs"]["characters"][1]["keys"]["files"][0]["sha256"], sha256(other / "lift.key"))
 
+    def test_to_end_samples_the_last_interval(self):
+        (self.keys / "late.key").write_text(end_lift_key(0.004))
+        (self.keys / "sinks.key").write_text(end_lift_key(-0.01, node=0))
+        stand = str(self.keys / "stand.key")
+        seats = {}
+        for last in (False, True):
+            result = self.service.audit_articulation(str(self.model), str(self.keys), keys=["late.key"], step=1.0,
+                                                     reference_key=stand, zero_rotations=True, to_end=last)
+            audit, full = self.assertPassed(result)
+            self.assertIs(audit["parameters"]["to_end"], last)
+            self.assertIs(full["articulation"]["parameters"]["toEnd"], last)
+            seats[last] = audit["seat_offsets"]
+        self.assertEqual(seats[False]["status"], "on_seat")
+        self.assertEqual(seats[True]["status"], "off_seat")
+        largest = seats[True]["keys_off_seat"][0]["largest"]
+        self.assertAlmostEqual(largest["offset"], 0.004, places=9)
+        self.assertEqual(largest["frame"], 10.0)
+        floors = {}
+        for last in (False, True):
+            audit, _ = self.assertPassed(self.service.audit_ground(str(self.model), str(self.keys), keys=["sinks.key"],
+                                                                   floor="rest", to_end=last))
+            self.assertIs(audit["ground"]["to_end"], last)
+            floors[last] = [f["code"] for f in audit["ground"]["findings"]]
+        self.assertNotIn("below_floor", floors[False])
+        self.assertIn("below_floor", floors[True])
+        poses = {}
+        for last in (False, True):
+            audit, _ = self.assertPassed(self.service.audit_segmentation(str(self.model), key_dir=str(self.keys),
+                                                                         keys=["late.key"], step=1.0, to_end=last))
+            poses[last] = audit["segmentation"]["poses"]
+        self.assertEqual(poses, {False: 10, True: 11})
+
+    def ownership_files(self):
+        """The KEYs' own rig, a model that hangs its torso from slot 3, KEYs on slot 3 and a puppet."""
+        folder = self.read / "roles"
+        keys = folder / "key"
+        keys.mkdir(parents=True)
+        (folder / "owner.3do").write_text(rig_text(OWNER_RIG))
+        (folder / "picker.3do").write_text(rig_text(PICKER_RIG))
+        (keys / "fidget.key").write_text(slot_key(3, 0.01))
+        (keys / "fire.key").write_text(slot_key(3, 0.02))
+        (keys / "hold.key").write_text(slot_key(3, 0.0))
+        (folder / "picker.pup").write_text("# fidget2 other.key\nMode=0\nstand HOLD.KEY 0 0 0\n"
+                                           "Mode=1, BasedOn=0\nfidget fidget.key 32 1 1\n")
+        return folder, keys
+
+    def test_slot_ownership_finds_tracks_that_move_foreign_body(self):
+        folder, keys = self.ownership_files()
+        result = self.service.audit_slot_ownership(str(folder / "owner.3do"), str(folder / "picker.3do"), str(keys))
+        audit, full = self.assertPassed(result)
+        job = Path(result["job_directory"])
+        self.assertEqual(result["inputs"]["reference_model"]["sha256"], sha256(folder / "owner.3do"))
+        self.assertEqual(result["inputs"]["model"]["sha256"], sha256(job / "input.3do"))
+        self.assertNotIn("puppet", result["inputs"])
+        owned = audit["slot_ownership"]
+        self.assertEqual(owned["status"], "conflict")
+        self.assertEqual(owned["issue_counts"], {"foreign_body_motion": 2})
+        self.assertEqual([(f["key"], f["slot"], f["target_node"], f["new_body_slots"]) for f in owned["findings"]],
+                         [("fidget.key", 3, "carrier", [2]), ("fire.key", 3, "carrier", [2])])
+        self.assertEqual(owned["keys_flagged"], [{"key": "fidget.key", "slots": [3]}, {"key": "fire.key", "slots": [3]}])
+        self.assertEqual(audit["inputs"]["keys"], {"checked": 3, "from_puppet": 0, "direct": 3, "in_folder": 3})
+        self.assertEqual(full["slot_ownership"]["findings"], owned["findings"])
+        # The KEYs' own rig owns every slot the same way.
+        same = self.service.audit_slot_ownership(str(folder / "owner.3do"), str(folder / "owner.3do"), str(keys),
+                                                 keys=["fidget.key"])
+        audit, _ = self.assertPassed(same)
+        self.assertEqual((audit["slot_ownership"]["status"], audit["slot_ownership"]["findings_total"]), ("clear", 0))
+
+    def test_slot_ownership_reads_the_puppet_and_the_named_keys(self):
+        folder, keys = self.ownership_files()
+        arguments = (str(folder / "owner.3do"), str(folder / "picker.3do"), str(keys))
+        result = self.service.audit_slot_ownership(*arguments, pup_path=str(folder / "picker.pup"))
+        audit, full = self.assertPassed(result)
+        self.assertEqual(result["inputs"]["puppet"]["sha256"], sha256(folder / "picker.pup"))
+        self.assertEqual(audit["inputs"]["keys"], {"checked": 2, "from_puppet": 2, "direct": 0, "in_folder": 3})
+        self.assertEqual([f["key"] for f in audit["slot_ownership"]["findings"]], ["fidget.key"])
+        self.assertEqual(full["slot_ownership"]["keys"]["hold.key"]["uses"], [{"mode": 0, "action": "stand"}])
+        result = self.service.audit_slot_ownership(*arguments, pup_path=str(folder / "picker.pup"), keys=["FIRE.key"])
+        audit, _ = self.assertPassed(result)
+        self.assertEqual(audit["parameters"]["direct_keys"], ["fire.key"])
+        self.assertEqual(audit["inputs"]["keys"], {"checked": 3, "from_puppet": 2, "direct": 1, "in_folder": 3})
+        self.assertEqual([f["key"] for f in audit["slot_ownership"]["findings"]], ["fidget.key", "fire.key"])
+        # A KEY row the folder cannot supply stops the audit: the verdict covers every row.
+        (folder / "short.pup").write_text("Mode=0\nstand hold.key 0 0 0\nwalk absent.key 0 0 0\n")
+        result = self.service.audit_slot_ownership(*arguments, pup_path=str(folder / "short.pup"))
+        self.assertEqual(result["status"], "process_failed")
+        self.assertIn("absent.key", result["diagnostic"])
+        self.assertNotIn("audit", result)
+
+    def test_slot_ownership_of_a_packed_model_and_declared_body(self):
+        folder, keys = self.ownership_files()
+        gob = folder / "roles.gob"
+        gob.write_bytes(gob_bytes([("3do\\other.3do", b"not a model"),
+                                   ("3DO\\world\\Picker.3do", (folder / "picker.3do").read_bytes())]))
+        result = self.service.audit_slot_ownership(str(folder / "owner.3do"), str(gob), str(keys), keys=["fire.key"],
+                                                   model_member="3do/world/picker.3do")
+        audit, full = self.assertPassed(result)
+        job = Path(result["job_directory"])
+        packed = result["inputs"]["model"]
+        self.assertEqual((packed["source"], packed["member"]), (str(gob), "3DO/world/Picker.3do"))
+        self.assertEqual(packed["sha256"], sha256(folder / "picker.3do"))
+        self.assertEqual(packed["archive"], {"sha256": sha256(gob), "size": gob.stat().st_size})
+        # Only the member is copied into the job, as its model.
+        self.assertEqual((job / "input.3do").read_bytes(), (folder / "picker.3do").read_bytes())
+        self.assertFalse(list(job.glob("*.gob")))
+        self.assertEqual(audit["inputs"]["model_member"], "3do/world/picker.3do")
+        self.assertEqual(full["slot_ownership"]["model"]["sha256"], sha256(folder / "picker.3do"))
+        self.assertEqual(audit["slot_ownership"]["status"], "conflict")
+        # A GOB larger than one loose input is read, because its member is what the job holds.
+        from unittest.mock import patch
+        large = folder / "large.gob"
+        large.write_bytes(gob_bytes([("3do\\padding.3do", b"x" * 8192), ("3do\\picker.3do", (folder / "picker.3do").read_bytes())]))
+        with patch.object(server, "MAX_INPUT", 6000):
+            self.assertGreater(large.stat().st_size, server.MAX_INPUT)
+            again = self.service.audit_slot_ownership(str(folder / "owner.3do"), str(large), str(keys), keys=["fire.key"],
+                                                      model_member="3do\\picker.3do")
+            self.assertEqual(again["status"], "passed", again.get("diagnostic"))
+            with self.assertRaisesRegex(ValueError, "GOB member exceeds"):
+                self.service.audit_slot_ownership(str(folder / "owner.3do"), str(large), str(keys),
+                                                  model_member="3do/padding.3do")
+        before = len(list(self.service.job_root.iterdir()))
+        twice = folder / "twice.gob"
+        twice.write_bytes(gob_bytes([("3do\\a.3do", b"one"), ("3DO/A.3do", b"two")]))
+        (folder / "not.gob").write_bytes(b"GOB \x15\x00\x00\x00" + bytes(16))
+        for path, member, message in ((gob, "3do/picker.3do", "Missing exact GOB member"),
+                                      (twice, "3do/a.3do", "Ambiguous GOB member"),
+                                      (folder / "not.gob", "3do/a.3do", "version 20 GOB")):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.service.audit_slot_ownership(str(folder / "owner.3do"), str(path), str(keys), model_member=member)
+        self.assertEqual(len(list(self.service.job_root.iterdir())), before)
+        # A prop on a formerly empty slot is an advisory until it is declared body.
+        (folder / "prop.3do").write_text(model_text(
+            [("lower", *box((-R, -D, -H), (R, D, O))), ("upper", *box((-R, -D, -O), (R, D, H))),
+             ("prop", *box((-R, -D, H), (R, D, 2 * H)))],
+            OWNER_RIG + [("blade", 2, 2, (0, 0, 0))]))
+        arguments = (str(folder / "owner.3do"), str(folder / "prop.3do"), str(keys))
+        audit, _ = self.assertPassed(self.service.audit_slot_ownership(*arguments, keys=["fire.key"]))
+        self.assertEqual(audit["slot_ownership"]["status"], "review")
+        self.assertEqual(audit["slot_ownership"]["issue_counts"], {"review_attachment": 1})
+        audit, _ = self.assertPassed(self.service.audit_slot_ownership(*arguments, keys=["fire.key"], body_nodes=["BLADE"]))
+        self.assertEqual(audit["slot_ownership"]["status"], "conflict")
+        self.assertEqual(audit["slot_ownership"]["declared_body_slots"], [{"slot": 3, "name": "blade"}])
+        audit, _ = self.assertPassed(self.service.audit_slot_ownership(*arguments, keys=["fire.key"], body_slots=[3]))
+        self.assertEqual(audit["slot_ownership"]["status"], "conflict")
+
     def kyle_files(self):
         """A Kyle-named model and a KEY folder: the stand KEY, a still KEY and a saber-like KEY."""
         folder = self.read / "kyle"
@@ -852,6 +1061,83 @@ class AuditJobTests(unittest.TestCase):
         self.assertEqual(result["progress"]["keys_done"], 1)
         self.assertNotIn("audit", result)
 
+    def test_lint_keys_with_loop_seam_flags_wrap_discontinuity(self):
+        # lift.key moves node 1 from z=0 at frame 0 to z=0.004 at frame 2..10 -> wrap snap of 0.004 > 0.001.
+        no_seam, _ = self.assertPassed(self.service.lint_keys(str(self.keys), keys=["lift.key"]))
+        self.assertNotIn("loop_wrap_seam", no_seam["lint"]["issue_counts"])
+        with_seam, _ = self.assertPassed(self.service.lint_keys(str(self.keys), keys=["lift.key"], loop_seam=True))
+        self.assertEqual(with_seam["lint"]["issue_counts"].get("loop_wrap_seam"), 1)
+        with self.assertRaisesRegex(ValueError, "loop_seam"):
+            self.service.lint_keys(str(self.keys), pops=False, loop_seam=True)
+
+    def test_audit_mats_and_audit_editions_through_mcp_service(self):
+        import numpy as np
+        from sith.material.cmp import ColorMap
+        from sith.material.matWriter import MatCel, encodeMat, encodeSkyMat
+
+        cmp = ColorMap()
+        cmp.palette = [(i, i, i) for i in range(256)]
+        cmp.lightLevels = np.tile(np.arange(256, dtype=np.uint8), (64, 1))
+        # Make index 70 darken properly so only non-70 entries look fullbright.
+        cmp.lightLevels[:63, 70] = 50
+        mats_dir = self.read / "mats"
+        mats_dir.mkdir()
+        grey87 = np.full((16, 16, 4), (87 / 255, 87 / 255, 87 / 255, 1.0))
+        stone_ok = encodeMat([MatCel(16, 16, grey87)], "RGB565", maxMips=4, neutralGreys=True)
+        stone_pink = encodeMat([MatCel(16, 16, grey87)], "RGB565", maxMips=4, neutralGreys=False)
+        sky_bad = encodeMat([MatCel(16, 16, grey87)], "RGB565", maxMips=4)
+        sky_ok = encodeSkyMat([MatCel(16, 16, grey87)], "RGB565")
+        crash_5mip = encodeMat([MatCel(32, 32, np.full((32, 32, 4), 0.5))], "RGB565", maxMips=5)
+        (mats_dir / "stone_ok.mat").write_bytes(stone_ok)
+        (mats_dir / "stone_pink.mat").write_bytes(stone_pink)
+        (mats_dir / "sky_bad.mat").write_bytes(sky_bad)
+        (mats_dir / "sky_ok.mat").write_bytes(sky_ok)
+        (mats_dir / "crash_5mip.mat").write_bytes(crash_5mip)
+
+        # Loose clean MAT -> clear.
+        clean, _ = self.assertPassed(self.service.audit_mats(mat_paths=[str(mats_dir / "stone_ok.mat")]))
+        self.assertEqual(clean["materials"]["status"], "clear")
+
+        # Folder with pink grey, multi-mip sky, and 5-mip crash MAT -> incompatible.
+        res = self.service.audit_mats(mat_dir=str(mats_dir), sky_mats=["sky_bad.mat", "sky_ok.mat"])
+        audit, _ = self.assertPassed(res)
+        self.assertEqual(audit["materials"]["status"], "incompatible")
+        self.assertEqual(audit["materials"]["issue_counts"]["excess_mips"], 1)
+        self.assertEqual(audit["materials"]["issue_counts"]["rgb565_pink_grey"], 1)
+        self.assertEqual(audit["materials"]["issue_counts"]["sky_multiple_mips"], 1)
+
+        # Paired 8-bit and 16-bit GOB editions through audit_editions.
+        opaque_px = np.full((16, 16, 4), (70 / 255, 70 / 255, 70 / 255, 1.0))
+        colorkey_px = opaque_px.copy()
+        colorkey_px[0, 0, 3] = 0.0
+        wall8 = encodeMat([MatCel(16, 16, opaque_px)], "INDEXED", cmp)
+        wall16 = encodeMat([MatCel(16, 16, opaque_px)], "RGB565")
+        grate8 = encodeMat([MatCel(16, 16, colorkey_px)], "INDEXED", cmp)
+        gob8 = self.read / "ed8.gob"
+        gob16 = self.read / "ed16.gob"
+        gob16_bad = self.read / "ed16_bad.gob"
+        gob8.write_bytes(gob_bytes([("3do/boxes.3do", two_boxes().encode()), ("mat/wall.mat", wall8), ("mat/grate.mat", grate8)]))
+        gob16.write_bytes(gob_bytes([("3do/boxes.3do", two_boxes().encode()), ("mat/wall.mat", wall16), ("mat/grate.mat", grate8)]))
+        gob16_bad.write_bytes(gob_bytes([("3do/boxes.3do", (two_boxes() + "# diff\n").encode()), ("mat/wall.mat", wall16), ("mat/grate.mat", wall16)]))
+
+        ed_ok, _ = self.assertPassed(self.service.audit_editions(str(gob8), str(gob16)))
+        self.assertEqual(ed_ok["editions"]["status"], "clear")
+        self.assertEqual(ed_ok["editions"]["totals"]["opaque_16bit_mats"], 1)
+        self.assertEqual(ed_ok["editions"]["totals"]["shared_colorkey_mats"], 1)
+
+        ed_bad, _ = self.assertPassed(self.service.audit_editions(str(gob8), str(gob16_bad)))
+        self.assertEqual(ed_bad["editions"]["status"], "incompatible")
+        self.assertIn("non_mat_mismatch", ed_bad["editions"]["issue_counts"])
+        self.assertIn("color_key_lost_in_16bit", ed_bad["editions"]["issue_counts"])
+
+        # Parameter & allowlist checks refuse invalid inputs before any job exists.
+        with self.assertRaisesRegex(ValueError, "Give mat_paths"):
+            self.service.audit_mats()
+        outside_gob = self.root / "outside.gob"
+        outside_gob.write_bytes(gob8.read_bytes())
+        with self.assertRaisesRegex(ValueError, "outside configured read roots"):
+            self.service.audit_editions(str(outside_gob), str(gob16))
+
     def test_result_schema_status_and_full_report_are_required(self):
         from unittest.mock import patch
         good = {"schema": server.AUDIT_SCHEMA, "kind": "budget", "budget": {"status": "within_limits"}}
@@ -897,7 +1183,20 @@ class AuditWorkerTests(unittest.TestCase):
                      if isinstance(node, ast.ImportFrom) and node.module}
         self.assertFalse(imported & {"bpy", "bmesh", "mathutils", "bpy_extras"}, imported)
         self.assertEqual(set(self.worker.AUDITS), {"budget", "segmentation", "articulation", "ground", "lint",
-                                                   "track_slots", "reseat"})
+                                                   "track_slots", "slot_ownership", "reseat", "materials", "editions"})
+
+    def test_to_end_is_passed_only_when_asked_and_refused_by_an_older_addon(self):
+        def current(key, step, toEnd=False):
+            pass
+
+        def older(key, step):
+            pass
+
+        self.assertEqual(self.worker.to_end({"parameters": {}}, older), {})
+        self.assertEqual(self.worker.to_end({"parameters": {"to_end": False}}, older), {})
+        self.assertEqual(self.worker.to_end({"parameters": {"to_end": True}}, current), {"toEnd": True})
+        with self.assertRaisesRegex(ValueError, "cannot sample the last frame"):
+            self.worker.to_end({"parameters": {"to_end": True}}, current, older)
 
 
 if __name__ == "__main__":

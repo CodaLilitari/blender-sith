@@ -10,7 +10,7 @@ import numpy as np
 
 from .cmp import ColorMap
 from .mat import kMatCelImagePrefix, kMatMissingPixels
-from .matWriter import MatCel, encodeMat
+from .matWriter import MatCel, encodeMat, kRetailMaxMips
 
 
 kMatDitherMaskPrefix = 'sith_dither_mask_'  # Material property + cel index -> mask Image.
@@ -81,7 +81,7 @@ def _dither_mask(material, index, width, height):
 
 def prepareMatExports(materials, directory, encoding, palettePath='', *, overwrite=False,
                       generateMipmaps=True, grim=False, warnings=None, dither=False, avoidFullbright=False,
-                      edition=None):
+                      edition=None, maxMips=kRetailMaxMips, neutralGreys=True):
     """Encode material cels or individual images before touching output files.
 
     ``dither`` applies ordered dithering to Indexed output (see ``encodeMat``). A material
@@ -152,7 +152,8 @@ def prepareMatExports(materials, directory, encoding, palettePath='', *, overwri
             mask = _dither_mask(material, index, width, height) if dither else None
             cels.append(MatCel(width, height, pixels, mask))
         result.append((target, encodeMat(cels, encoding, palette, generateMipmaps=generateMipmaps,
-                                        grim=grim, dither=dither, avoidFullbright=avoidFullbright)))
+                                        grim=grim, dither=dither, avoidFullbright=avoidFullbright,
+                                        maxMips=maxMips, neutralGreys=neutralGreys)))
     return result
 
 
@@ -296,7 +297,8 @@ def publishExportFiles(files, staging, *, warnings=None):
 
 
 def exportMat(source, path, encoding='RGBA32', palettePath='', *, overwrite=False,
-              generateMipmaps=True, grim=False, warnings=None, dither=False, avoidFullbright=False):
+              generateMipmaps=True, grim=False, warnings=None, dither=False, avoidFullbright=False,
+              maxMips=kRetailMaxMips, neutralGreys=True):
     """Export one image or a material's bound cels; return False if kept existing.
 
     ``dither`` is passed to ``prepareMatExports``: Indexed only, limited per cel by a
@@ -323,7 +325,8 @@ def exportMat(source, path, encoding='RGBA32', palettePath='', *, overwrite=Fals
 
     textures = prepareMatExports([(destination.name, source)], destination.parent, encoding,
                                  palette, overwrite=overwrite, generateMipmaps=generateMipmaps,
-                                 grim=grim, warnings=warnings, dither=dither, avoidFullbright=avoidFullbright)
+                                 grim=grim, warnings=warnings, dither=dither, avoidFullbright=avoidFullbright,
+                                 maxMips=maxMips, neutralGreys=neutralGreys)
     if not textures:
         return False
     staging = Path(tempfile.mkdtemp(prefix='sith-mat-export-'))

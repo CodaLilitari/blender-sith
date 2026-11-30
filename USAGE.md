@@ -11,7 +11,7 @@ A quick guide to importing, editing and exporting game models, animations and te
 | 🖼️ **MAT Textures** | [Import](#️-importing-mat-textures) · [Export](#exporting-mat-textures) · [Export options](#mat-export-options) · [Encodings](#encodings) |
 | 📤 **MAT Export Locations** | [Outliner](#outliner) · [Image Editor](#image-editor) · [Material Properties](#material-properties) |
 | 🎛️ **Editing** | [3DO properties](#️-editing-3do-properties) · [Object properties](#-object-3do-properties) · [Face properties](#-mesh-face-properties) · [Extra Light preview](#extra-light-preview) |
-| 🔍 **Audits** | [Sith Audits panel](#-auditing-models) · [Check Retail Limits](#check-retail-limits) · [Colour Pieces](#colour-pieces-and-restore-colours) · [Audit Files](#audit-files) · [Reseat KEYs](#reseat-keys) |
+| 🔍 **Audits** | [Sith Audits panel](#-auditing-models) · [Check Retail Limits](#check-retail-limits) · [Colour Pieces](#colour-pieces-and-restore-colours) · [Audit Files](#audit-files) · [Slot Ownership](#slot-ownership) · [Reseat KEYs](#reseat-keys) |
 | 🔧 **Help** | [Troubleshooting](#-troubleshooting) · [Compatibility notes](docs/blender-compatibility.md) · [Technical reference](docs/README.md) |
 
 ## 📥 Importing 3DO Models
@@ -74,6 +74,8 @@ Recovery may leave missing geometry or joints.
 | **Bake Pivots** | Off | Write zero pivots, retaining the surface in exported vertices. Use this to discard obsolete native offsets or recover the earlier zero-pivot workflow. The Blender scene is unchanged. |
 | **Detail Levels** | 1 | Write this many geosets, 1 to 4, each a full copy of the model. The game picks a geoset by distance, so copies keep full detail far away. |
 | **Fail Over Retail Limits** | Off | Shown for 2.1. Stop the export, writing nothing, when the model is over the JKDF2/MOTS limits. When off, the export only warns. |
+| **Strict Classic 2.1 Scalar** | Off | Write strict classic text 3DO 2.1 with scalar vertex intensity rows (`x y z i`) and no Grim `SHADOW` lines, so RED's `model-native-*` accepts the export directly. |
+| **Sort Walkable Faces First** | Off | Write horizontal top faces (`normal.z > 0.8`) first in each mesh for retail `collide=3` standable 3DO architecture. |
 | **Export Textures to MAT** | Off | Export the model's image textures; reveals the options below. |
 
 Disable **Sync Mesh List with Node Hierarchy** to keep Blender traversal order instead.
@@ -109,7 +111,9 @@ export/
 | **MAT Directory** | Save MATs in this folder; default `mat` beside the 3DO. Accepts relative, absolute and blend-relative `//` folders. |
 | **Encoding** | Encode textures in the selected [format](#encodings). Defaults to RGBA32; selecting 2.1 or Grim initially selects Indexed. |
 | **ColorMap File** | Use this CMP palette for Indexed encoding and for the 8-bit edition; shown for Indexed and with **8-bit and 16-bit Editions**. Relative paths are beside the 3DO. |
-| **Generate Mipmaps** | When enabled, create smaller texture levels down to 1x1. On by default; hidden for Grim, which uses the base image only. |
+| **Generate Mipmaps** | On by default. Store up to four levels including the base, stopping when either dimension reaches one pixel. Hidden for Grim, which uses the base image only. |
+| **Max Mip Levels** | Maximum mip levels including the base (1 to 4; default `4` for JK/MotS retail safety, `1` for sky textures so distant skies never drop to a tiny mip). |
+| **Neutral RGB565 Greys** | On by default. Snap neutral grey RGB 565 green values to decode closest to 5-bit red and blue, preventing pink-tinted greys in RGB 565 and 16-bit editions. |
 | **Overwrite Existing MAT Files** | When enabled, replace existing MATs in the output folders. Off by default. |
 | **8-bit and 16-bit Editions** | When enabled, write every MAT twice with the same name: Indexed with the **ColorMap File** into the 8-bit folder and RGB 565 into the 16-bit folder. RGB 565 has no transparency: texels that are see-through in the 8-bit edition are opaque in the 16-bit edition, so a cut-out texture such as hair cards renders solid there. **Translucent** faces still blend in both. Replaces **MAT Directory** and **Encoding**. Off by default; hidden for Grim. |
 | **8-bit MAT Directory** | Folder for the Indexed edition; default `mat8` beside the 3DO. Shown with editions. |
@@ -199,6 +203,7 @@ Text and Grim Fandango binary KEY files are detected automatically.
 | **Flags** | Preserve KEY header metadata for format completeness; not the original Sith game's playback controls. See the menu choices below. |
 | **High Priority Node(s)** | Select which 3DO node types use the animation track's high blending priority. Enter a hex mask; default `FFFF`. |
 | **Frame Rate** | Playback FPS, initially taken from the scene; fractional values are supported. |
+| **Pad JOINTS to 64** | Off by default. Write `JOINTS 64` in text KEY headers while keeping `NODES` and tracks intact, preventing retail `rdPuppet_BuildJointMatrices` out-of-bounds reads. |
 
 #### Target Choices
 
@@ -308,7 +313,9 @@ Or use the **Material Specials** dropdown beside the slots to export the active 
 | **ColorMap File** | Use this CMP palette for Indexed encoding; shown for Indexed only. Relative paths are beside this MAT; `//` paths are relative to the blend file. |
 | **Dither** | When enabled, use an ordered 4x4 pattern of two palette colors where the CMP has no close color. Off by default; shown for Indexed only. A material's `sith_dither_mask_<cel>` image limits it. A pattern never adds a [fullbright](#fullbright-colors) color. |
 | **Avoid Fullbright Colours** | When enabled, use no [fullbright](#fullbright-colors) color, so the texture takes shadow everywhere. Needs a CMP with its light table. Off by default; shown for Indexed only. |
-| **Generate Mipmaps** | When enabled, create smaller texture levels down to 1x1. On by default; hidden for Grim, which stores only the base image. |
+| **Generate Mipmaps** | On by default. Store up to four levels including the base, stopping when either dimension reaches one pixel. Hidden for Grim, which stores only the base image. |
+| **Max Mip Levels** | Maximum mip levels including the base (1 to 4; default `4` for JK/MotS retail safety, `1` for sky textures). |
+| **Neutral RGB565 Greys** | On by default. Snap neutral grey RGB 565 green values to decode closest to 5-bit red and blue, preventing pink-tinted greys. |
 | **Overwrite Existing MAT** | When enabled, allow replacing the existing MAT, with save-dialog confirmation. Off by default. |
 
 #### Encodings
@@ -451,6 +458,7 @@ Text `<3DO file> - <check>`: a summary, then the complete report.
 | **KEY Folder** | Blank | The KEYs to audit. Blank uses the `key` folder beside the 3DO. |
 | **KEY Files** | Blank | Comma-separated file names in the KEY folder, for a shorter run. Blank audits every `.key` file. Names match without case, as in the game; two files whose names differ only in case are refused. |
 | **Step** | 2 | Sample each KEY every **Step** frames from frame 0, up to one frame before its end (`FRAMES - 1`) at most. |
+| **Through Last Frame** | Off | Also sample each KEY's last interval, up to `FRAMES` itself: the pose a KEY that holds at its end stops on. Applies to joint gaps, seat offsets and floor contact. Off matches earlier reports. |
 | **Joint Gaps** | On | Find lines of sight through each joint that meet no polygon (daylight), in every sampled pose ([joint gaps](docs/audits/articulation.md)). The slowest check. |
 | **Seat Offsets** | On | Measure how far each KEY moves each node from its seat in the reference pose. |
 | **Floor Contact** | On | Find samples where the model goes under the engine floor or its lowest point floats above it ([floor contact](docs/audits/ground.md)). |
@@ -471,6 +479,41 @@ Text `<3DO file> - <check>`: a summary, then the complete report.
 The floor is where physics holds a standing player, not the model's lowest
 point. Jumps, falls, deaths and swims float or sink by design. Floor Contact does
 not measure foot slip; the Python and MCP audits can.
+
+Compare two runs only when they used the same **Step** and **Through Last Frame**.
+The KEY lint always reads each KEY to its end.
+
+### Slot Ownership
+
+A KEY track drives a hierarchy slot by number, not by name. A model that puts a
+body joint under a slot some animation drives hands that body part to that
+animation. This check compares which body geometry each track moves on a model
+with what it moved on the 3DO the KEYs were made for
+([slot ownership](docs/audits/slot-ownership.md)).
+
+1. Click **Slot Ownership** and select the model: a 3DO file, or a GOB that holds it.
+2. Set the **Reference 3DO**, the puppet and the KEYs in the file browser's side panel.
+3. Click **Slot Ownership**.
+
+The report goes to the Text `<3DO file> - Slot Ownership`: a summary, then the
+complete report. For a model in a GOB the Text is named by the internal path, so
+two models with one file name keep separate reports. No file is written.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| **Model in GOB** | Blank | For a GOB: the complete internal path of the 3DO, such as `3do/world/ky.3do`. A GOB can hold the same file name in two folders; name the one the game uses in that role. |
+| **Reference 3DO** | Blank | The 3DO the KEYs were authored against: stock `ky.3do` for Kyle's KEYs, the character's own gameplay 3DO for its private KEYs. Required. |
+| **Puppet** | Blank | The PUP the game uses in this role. Every KEY row of every mode is checked. Blank checks the **KEY Files** only. |
+| **KEY Folder** | Blank | The folder the game loads these KEYs from, after mod precedence. Blank uses the `key` folder beside the selected file. |
+| **KEY Files** | Blank | Comma-separated file names in the KEY folder. With a **Puppet**: KEYs to check as well, such as clips a COG plays directly. Without one: the KEYs to check, and blank checks every `.key` file. |
+| **Body Nodes** | Blank | Comma-separated names of the model's nodes that carry body geometry on nonstandard slots, such as a snout. Each name must match one node. |
+| **Body Slots** | Blank | Comma-separated slot numbers of such nodes, for a fixed slot in one file. |
+
+The status is **conflict** when a track moves body geometry it did not move on the
+reference, **review** when a mesh on a formerly empty slot moves (a sword is a
+legitimate example), and **clear** otherwise. A track that only holds its node at
+the model's own bind frame is not reported. A KEY or model that cannot be read
+stops the check. A clear result still needs a look in the game.
 
 ### Reseat KEYs
 

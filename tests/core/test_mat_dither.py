@@ -116,8 +116,7 @@ def block_error(indices, palette, source, size=4):
 
 
 class DitherTests(unittest.TestCase):
-    def test_default_indexed_output_is_byte_identical_to_release_1_2_0(self):
-        # SHA-256 of these encodings by sith/material/matWriter.py at release 1.2.0 (34d256c).
+    def test_default_indexed_output_matches_retail_4mip_cap_and_no_dither(self):
         i = np.arange(256)
         palette = np.stack(((i * 37) % 256, (i * 91 + 17) % 256, (i * 53 + 101) % 256), -1)
         y, x = np.mgrid[0:16, 0:24]
@@ -126,14 +125,18 @@ class DitherTests(unittest.TestCase):
         holes = rgba.copy()
         holes[2:4, 3:7, 3] = 0.0
         cels = [MatCel(24, 16, rgba), MatCel(24, 16, holes), MatCel(5, 3, rgba[:3, :5])]
-        expected = (({}, '87170ce86bdcc8ace498e6d892ea472360be7f1d49d2542b422946b6846bb4c8'),
-                    ({'generateMipmaps': False}, '19b91cccd9ed75eefabecc5c89ba2343863acbef8fd7c7babd2473ebb609ff36'),
+        # Base-only and Grim SHA-256 digests stay byte-identical to release 1.2.0 (34d256c).
+        expected = (({'generateMipmaps': False}, '19b91cccd9ed75eefabecc5c89ba2343863acbef8fd7c7babd2473ebb609ff36'),
                     ({'grim': True}, '5f5cb9773086440269b8be3daeae5dcab79bc4f9ae90c7bbe513503a68fa39d2'))
         for options, digest in expected:
             for dither in ({}, {'dither': False}):
                 with self.subTest(options=options, dither=dither):
                     data = encodeMat(cels, 'INDEXED', palette, **options, **dither)
                     self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+        # Retail 4-mip default: 24x16 emits 4 levels, 5x3 emits 2 levels; dither=False is identical.
+        default_data = encodeMat(cels, 'INDEXED', palette)
+        self.assertEqual([len(levels(default_data, cel)) for cel in range(3)], [4, 4, 2])
+        self.assertEqual(default_data, encodeMat(cels, 'INDEXED', palette, dither=False))
 
     def test_bayer_matrix_spreads_every_share_over_the_tile(self):
         self.assertEqual(sorted(kBayer4.ravel()), list(range(16)))
@@ -193,7 +196,8 @@ class DitherTests(unittest.TestCase):
         mask[:, :16] = 1
         stored = levels(encodeMat([MatCel(32, 16, flat((120, 120, 120), 16, 32), mask)], 'INDEXED', palette,
                                   dither=True))
-        self.assertEqual([level.shape for level in stored], [(16, 32), (8, 16), (4, 8), (2, 4), (1, 2), (1, 1)])
+        # Retail 4-mip cap keeps both pixels and dither-mask coverage synced to 4 levels.
+        self.assertEqual([level.shape for level in stored], [(16, 32), (8, 16), (4, 8), (2, 4)])
         for level in stored:
             height, width = level.shape
             half = max(1, width // 2)
@@ -202,6 +206,11 @@ class DitherTests(unittest.TestCase):
                 if width > 1:
                     # Nearest colour of 120, equally far from 100 and 140: the lower index.
                     self.assertEqual(set(level[:, half:].ravel()), {3})
+        # maxMips=1 sky preset also keeps dither-mask coverage synced to 1 level.
+        sky_stored = levels(encodeMat([MatCel(32, 16, flat((120, 120, 120), 16, 32), mask)], 'INDEXED', palette,
+                                      dither=True, maxMips=1))
+        self.assertEqual([level.shape for level in sky_stored], [(16, 32)])
+        np.testing.assert_array_equal(sky_stored[0], stored[0])
 
     def test_transparent_texels_keep_index_zero_and_patterns_never_use_it(self):
         palette = two_greys()
@@ -318,13 +327,15 @@ class FullbrightTests(unittest.TestCase):
         holes = rgba.copy()
         holes[2:4, 3:7, 3] = 0.0
         cels = [MatCel(24, 16, rgba), MatCel(24, 16, holes), MatCel(5, 3, rgba[:3, :5])]
-        expected = (({}, '87170ce86bdcc8ace498e6d892ea472360be7f1d49d2542b422946b6846bb4c8'),
-                    ({'generateMipmaps': False}, '19b91cccd9ed75eefabecc5c89ba2343863acbef8fd7c7babd2473ebb609ff36'),
+        expected = (({'generateMipmaps': False}, '19b91cccd9ed75eefabecc5c89ba2343863acbef8fd7c7babd2473ebb609ff36'),
                     ({'grim': True}, '5f5cb9773086440269b8be3daeae5dcab79bc4f9ae90c7bbe513503a68fa39d2'))
         for options, digest in expected:
             with self.subTest(**options):
                 data = encodeMat(cels, 'INDEXED', palette, avoidFullbright=False, **options)
                 self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+        bare = np.asarray(palette.palette)
+        self.assertEqual(encodeMat(cels, 'INDEXED', palette, avoidFullbright=False),
+                         encodeMat(cels, 'INDEXED', bare))
         self.assertTrue(set(fullbrightIndices(palette)) & set(levels(encodeMat(cels[:1], 'INDEXED', palette))[0].ravel()))
 
     def test_invalid_avoid_fullbright_requests_reject(self):

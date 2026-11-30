@@ -20,6 +20,9 @@ For general scene interaction, use this format-specific companion alongside the 
 | `audit_ground(model_path, key_dir, ...)` | Floor contact against the engine floor by default, and contact slip of planted feet, for each KEY played alone. |
 | `lint_keys(key_dir, ...)` | KEY header and track table as the engine loads them, the header against the target's limits, and pops at and between entries. With `model_path`, also the binding audit. |
 | `audit_track_slots(characters, custom=18)` | Whether 2 to 8 characters' KEYs can share one pack: `slot_collision` and `slot_intrusion`. |
+| `audit_slot_ownership(reference_path, model_path, key_dir, ...)` | [Slot ownership](audits/slot-ownership.md): KEY tracks that move body geometry on a model which the same numbered track did not move on the 3DO the KEYs were made for. Reads a loose 3DO or one member of a GOB, and a PUP's KEY rows. |
+| `audit_mats(...)` | Retail MAT safety & visual craft audit on loose MATs, a MAT folder, or every MAT referenced by a loose/GOB-packed 3DO: `>4` mips, `>256x256`, sky 1-mip rule, opaque index-0, CMP fullbright leakage, RGB565 pink greys, muted-stone mip saturation outliers, and 8-bit CMP light-table hue collapse at `0.5`/`0.6`. |
+| `audit_editions(gob_8bit_path, gob_16bit_path, ...)` | Paired 8-bit and 16-bit GOB parity audit (up to 1 GiB each): identical entry sets, byte-identical non-MAT files, 8-bit MATs in 8-bit GOB, 16-bit opaque MATs in 16-bit GOB, and shared byte-identical 8-bit color-keyed MATs. |
 | `reseat_keys(model_path, key_dir, ...)` | Reseat the KEYs of a folder for one 3DO. Writes reseated copies of the KEYs that change, only inside the job directory. |
 
 The `addon` setting selects the source for parsing, conversion, regression, packaging and the audits. Packaging requires `sith/blender_manifest.toml` and a top-level `LICENSE` in that checkout. Use matching source for the binding API, the geometry-only import option and the audit modules: an add-on without them gives `process_failed` with a diagnostic.
@@ -69,18 +72,22 @@ Every parameter is checked before a job is created. A refused call returns a too
 | Tool | Parameters (defaults) |
 | --- | --- |
 | `audit_budget` | `path`, `target` (`"JKDF2"`; also `MOTS`, `IJIM`, `GRIM`) |
-| `audit_segmentation` | `model_path`, `reference_key` (none), `reference_frame` (0), `zero_rotations` (none), `key_dir` (none; adds test poses for separation), `keys` (all; needs `key_dir`), `step` (2), `geoset` (0), `detail` (`"review"`; also `high`, `info`) |
-| `audit_articulation` | `model_path`, `key_dir`, `keys` (all), `step` (2), `reference_key` (none), `reference_frame` (0), `zero_rotations` (none), `joints` (`"derived"`, or `"kyle"` for Kyle's 15 joints), `scale` (1; multiplies the anchor lengths for a character of another size), `seat_offsets` (true), `geoset` (0) |
-| `audit_ground` | `model_path`, `key_dir`, `keys` (all), `step` (1), `floor` (`"engine"`; also `"rest"` or a height), `move_size` (0.065), `thing_height` (0), `crouch_keys` (none), `contacts` (none), `travel` (none), `geoset` (0) |
-| `lint_keys` | `key_dir`, `keys` (all), `model_path` (none), `target` (`"JKDF2"` or `"MOTS"`), `pops` (true) |
+| `audit_segmentation` | `model_path`, `reference_key` (none), `reference_frame` (0), `zero_rotations` (none), `key_dir` (none; adds test poses for separation), `keys` (all; needs `key_dir`), `step` (2), `geoset` (0), `detail` (`"review"`; also `high`, `info`), `to_end` (false; needs `key_dir`) |
+| `audit_articulation` | `model_path`, `key_dir`, `keys` (all), `step` (2), `reference_key` (none), `reference_frame` (0), `zero_rotations` (none), `joints` (`"derived"`, or `"kyle"` for Kyle's 15 joints), `scale` (1; multiplies the anchor lengths for a character of another size), `seat_offsets` (true), `geoset` (0), `to_end` (false) |
+| `audit_ground` | `model_path`, `key_dir`, `keys` (all), `step` (1), `floor` (`"engine"`; also `"rest"` or a height), `move_size` (0.065), `thing_height` (0), `crouch_keys` (none), `contacts` (none), `travel` (none), `geoset` (0), `to_end` (false) |
+| `lint_keys` | `key_dir`, `keys` (all), `model_path` (none), `target` (`"JKDF2"` or `"MOTS"`), `pops` (true), `loop_seam` (false; true or `"auto"`) |
 | `audit_track_slots` | `characters` (a list of `{name, model_path, key_dir, keys}`, `keys` optional), `custom` (18) |
+| `audit_slot_ownership` | `reference_path`, `model_path` (a `.3do`, or a `.gob` with `model_member`), `key_dir`, `keys` (see below), `pup_path` (none), `model_member` (none), `body_slots` (none), `body_nodes` (none) |
+| `audit_mats` | `mat_paths` (none), `mat_dir` (none), `model_path` (none; `.3do`, or `.gob` with `model_member`), `model_member` (none), `cmp_path` (none), `sky_mats` (none), `check_stone_saturation` (true) |
+| `audit_editions` | `gob_8bit_path` (`.gob` up to 1 GiB), `gob_16bit_path` (`.gob` up to 1 GiB), `cmp_path` (none) |
 | `reseat_keys` | `model_path`, `key_dir`, `keys` (all), `stand_key` (none), `stand_frame` (0), `rest_seats` (false), `waist_tuck` (0.0025), `waist_lift` (0), `check` (true) |
 
 - `audit_ground`: `floor: "engine"` is where physics holds a standing player, from the template's `move_size` and `thing_height` (stock `walkplayer`: 0.065 and 0). KEYs named in `crouch_keys` play on the crouch floor; there are none by default. `crouch_keys`, `move_size` and `thing_height` are refused with any other floor. `contacts` adds contact slip for those nodes. `travel` maps movement-controlled KEY names to their (x, y) direction, for example `"kywalkf.key": [0, 1]`. Every name in `crouch_keys` and `travel` must be among the selected KEYs.
 - `lint_keys` loads each KEY the way the engine reads it (`strictTracks=False`), so it sees tracks the default loader refuses. It checks each header against the `target`'s limits (JOINTS, markers, names, FRAMES and FPS) with or without `model_path`; `model_path` adds the full binding audit, `joints_below_model` and position jumps.
 - `reseat_keys` takes its seats from `stand_key` at `stand_frame`, or with `rest_seats: true` from the model's rest positions. Give one of the two. Use the rest positions only when the rest pose matches the stand KEY.
+- `audit_slot_ownership`: `reference_path` is the 3DO the KEYs were authored against (stock `ky.3do` for Kyle's KEYs, the character's own gameplay 3DO for its private KEYs). With `pup_path`, every KEY row of every puppet mode is resolved in `key_dir`, and `keys` names KEYs to check as well, such as clips a COG plays directly. Without it, `keys` selects the KEYs to check, and the default is every `.key` file in `key_dir`. `key_dir` must be the folder the game loads those KEYs from after mod precedence. For a packed model give the GOB as `model_path` and the complete internal path as `model_member`, for example `3do/world/ky.3do`; a GOB can hold the same file name in two folders. The GOB may be up to 1 GiB: only the member (at most 64 MiB) is copied into the job, and `inputs.model` records the stored member name, the member's SHA-256 and the archive's SHA-256 and size. `body_slots` and `body_nodes` (unique node names, compared without case) declare body joints of the model on nonstandard slots.
 
-Each tool plays every KEY alone. The joint sweep of `audit_articulation`, `audit_ground` and the test poses of `audit_segmentation` sample each KEY at `0, step, 2*step ...` up to `FRAMES - 1` at most, and the seat offsets stop below `FRAMES`. Sampling the last interval, up to `FRAMES` (`toEnd=True`), runs only from Python. So do `auditCameraReading`, `keyPriorityReport`, layered poses, carried weapon meshes, the joint-gap cameras and anchor settings other than `scale`, the cut-lint thresholds and joint lists, and `removeFaces`. `pieceColours` runs from Python and from **Colour Pieces** in Blender; neither it nor `removeFaces` is an MCP tool.
+Each tool plays every KEY alone. The joint sweep of `audit_articulation`, `audit_ground` and the test poses of `audit_segmentation` sample each KEY at `0, step, 2*step ...` up to `FRAMES - 1` at most, and the seat offsets stop below `FRAMES`. With `to_end: true` they also sample the last interval, up to `FRAMES` itself: the pose a KEY that holds at its end stops on. Compare two runs only when both used the same `step` and `to_end`. An add-on from before `toEnd` refuses `to_end: true` with a diagnostic. These run only from Python: `auditCameraReading`, `keyPriorityReport`, layered poses, carried weapon meshes, the joint-gap cameras and anchor settings other than `scale`, the cut-lint thresholds and joint lists, and `removeFaces`. `pieceColours` runs from Python and from **Colour Pieces** in Blender; neither it nor `removeFaces` is an MCP tool.
 
 ### What `reseat_keys` writes
 
@@ -101,12 +108,15 @@ A job's `status` is `passed`, `source_changed`, `invalid_report`, `process_faile
 | `ground` | `clear`, `review`, `empty` |
 | `lint` | `consistent`, `review`, `incompatible`, `no_tracks` |
 | `track_slots` | `consistent`, `incompatible` |
+| `slot_ownership` | `clear`, `review`, `conflict` |
+| `materials` | `clear`, `review`, `incompatible` |
+| `editions` | `clear`, `review`, `incompatible` |
 | `reseat` | `fail`, `review`, `reseated`, `unchanged` |
 
 A result has these fields:
 
 - `job_id`, `job_directory`, `audit_kind`, `exit_code`, `elapsed_seconds`, `source_unchanged` and `status`; after a timeout also `owned_tree_cleanup_succeeded`.
-- `inputs`: the source path, SHA-256 and size of the model and the reference KEY; the KEY folder with its `count`, `bytes`, `skipped` and each file's `name`, `size` and `sha256`; or, for `audit_track_slots`, each character's model and KEYs.
+- `inputs`: the source path, SHA-256 and size of the model and the reference KEY; the KEY folder with its `count`, `bytes`, `skipped` and each file's `name`, `size` and `sha256`; or, for `audit_track_slots`, each character's model and KEYs. `audit_slot_ownership` adds `reference_model` and, when given, `puppet`; for a packed model, `model` holds `member` and `archive`.
 - `audit`: `schema` (`blender-sith-mcp-audit-v1`), `kind`, `runtime` (Python, NumPy and Blender versions), `audit_seconds`, `parameters`, `inputs` (model counts; KEYs loaded, and those that could not be read with their errors; the reference used), one section per check, `limits` (`rows` 64, `face_indices` 256, `findings` 32, `geosets` 4) and `full_report`.
 - `report`: the `path`, `sha256` and `size` of the complete `report.json` in the job directory.
 - `outputs`: `reseat_keys` only, as above.
@@ -123,9 +133,10 @@ The summary keeps at most 64 rows of each list it cuts and gives the full count 
 | `ground` | `nodes`, `sequences_flagged` with `sequences_total`, and `crouch_floor` with the engine floor. |
 | `lint` | `keys_flagged`, worst first; `totals` by status; `recommendations.joints_64`; at most 32 findings, four per KEY first, each with its `key` and `check` (`header`, `binding`, `pops` or `load`); `parameters.limits`, the `PopLimits` used, `entryAngle` and `entryDistance` included. |
 | `track_slots` | Each character's custom `slots`. |
+| `slot_ownership` | `findings`, conflicts first, then by KEY and slot; `keys_flagged` with each KEY's slots; `issue_counts` by classification (`foreign_body_motion`, `review_attachment`); `declared_body_slots`. `audit.inputs.keys` counts the KEYs checked, those from the puppet and those named. |
 | `reseat` | `changed_keys`; `per_key`, failed checks and unreadable KEYs first; the worst `check` values; `seats`. |
 
-A KEY that cannot be read is listed with its error, not fatal. The audits list it under `audit.inputs.keys.skipped` (for `audit_track_slots`, under each character); `lint_keys` gives it an `unreadable_key` finding and counts it as `review`; `reseat_keys` lists it in `per_key` with the status `unreadable`. (The top-level `inputs.keys.skipped` is different: it counts the links and special entries the server did not copy.) When no KEY can be read, `audit_articulation`, `audit_ground` and `audit_segmentation` with `key_dir` end as `process_failed` with a diagnostic, and so does `audit_track_slots` when one character has no readable KEY. `lint_keys` and `reseat_keys` still end as `passed`, with section status `review`: read the lint's `totals.unreadable`, or the `unreadable` rows of the reseat's `per_key`.
+A KEY that cannot be read is listed with its error, not fatal. The audits list it under `audit.inputs.keys.skipped` (for `audit_track_slots`, under each character); `lint_keys` gives it an `unreadable_key` finding and counts it as `review`; `reseat_keys` lists it in `per_key` with the status `unreadable`. (The top-level `inputs.keys.skipped` is different: it counts the links and special entries the server did not copy.) When no KEY can be read, `audit_articulation`, `audit_ground` and `audit_segmentation` with `key_dir` end as `process_failed` with a diagnostic, and so does `audit_track_slots` when one character has no readable KEY. `lint_keys` and `reseat_keys` still end as `passed`, with section status `review`: read the lint's `totals.unreadable`, or the `unreadable` rows of the reseat's `per_key`. `audit_slot_ownership` is stricter: its verdict covers every KEY named, so one KEY or PUP row that cannot be read or found ends the job as `process_failed` with a diagnostic.
 
 The job directory holds `request.json`, the input copies (`input.3do`, `reference.key`, `keys/`, `characters/<n>/`), `report.json`, `result.json`, `progress.json`, `receipt.json`, `process.json`, `stdout.log`, `stderr.log`, `diagnostic.json` after a failure, and the isolated Blender preference folders. `reseat_keys` adds `stand/` and `reseated/`.
 
@@ -235,7 +246,7 @@ Run `python -B -m unittest discover -s tests -p test_mcp_server.py -v` with `TEM
   --evidence /srv/blender-sith-smoke.json
 ```
 
-This checks that the catalog holds exactly the 13 tools, exercises inspection, `audit_budget` and conversion, independently verifies the produced blend hash, runs the regressions, builds an extension and verifies traversal rejection. It requires an authorized valid synthetic 3DO and creates new jobs. Its evidence file must be new and outside Git. Keep its absolute-path-bearing evidence local or sanitize it before publication.
+This checks that the catalog holds exactly the 16 tools, exercises inspection, `audit_budget` and conversion, independently verifies the produced blend hash, runs the regressions, builds an extension and verifies traversal rejection. It requires an authorized valid synthetic 3DO and creates new jobs. Its evidence file must be new and outside Git. Keep its absolute-path-bearing evidence local or sanitize it before publication.
 
 Exercise the paired-file audit separately with the same SDK environment and config:
 

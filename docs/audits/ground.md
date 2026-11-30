@@ -256,8 +256,9 @@ These checks ran on the private release files. None of that data is in the repos
   `PoseSample` when it matters.
 - By default a KEY played alone is sampled up to `FRAMES - 1` at most, so the last interval, which
   the engine plays up to `FRAMES`, is not sampled. Pass `toEnd=True` to `keySequence`,
-  `auditFloorContact`, `lowestPoints` or `auditCameraReading` to sample it too. The MCP tool and
-  the Sith Audits panel use the default.
+  `auditFloorContact`, `lowestPoints` or `auditCameraReading` to sample it too. Through MCP, pass
+  `to_end: true` to `audit_ground`; in the panel, turn on **Through Last Frame**. Both are off by
+  default.
 - The floor is only as right as the `floor` you choose. The engine's own floor depends on the
   template's `height` and `movesize`, which the 3DO does not hold.
 - Slip measures sliding on the floor. It does not measure a joint moving along its parent, as the boot

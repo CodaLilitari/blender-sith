@@ -30,6 +30,8 @@ class MatCel(NamedTuple):
 kBayer4 = np.array(((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5)), dtype=np.int64)
 kDitherCandidates = 12  # Nearest palette entries considered for each colour.
 kDitherContrast = (1, 4)  # A pattern's variance counts 1/4 as much as the error of its average.
+kRetailMaxMips = 4  # Retail JK/MotS hold 4 texture slots (base + 3 reduced mips).
+kSkyMaxMips = 1     # Sky textures use 1 mip so retail never picks a tiny mip at infinity.
 
 
 def _format(mode, bpp, bits, shifts):
@@ -251,14 +253,43 @@ def _next_coverage(coverage):
     return _area_reduce(coverage, max(1, coverage.shape[1] // 2), 1)
 
 
-def _packed(pixels, info):
-    words = np.zeros(pixels.shape[:2], dtype=np.uint32)
-    for channel, bits, shift in zip(range(4),
-                                    (info.red_bpp, info.green_bpp, info.blue_bpp, info.alpha_bpp),
-                                    (info.red_shl, info.green_shl, info.blue_shl, info.alpha_shl)):
-        if bits:
-            quantized = np.floor(pixels[..., channel] * ((1 << bits) - 1) + 0.5).astype(np.uint32)
-            words |= quantized << shift
+def neutralRgb565Green(red):
+    """6-bit green value decoding closest to 5-bit ``red``/blue for unbiased RGB565 greys.
+
+    With independent rounding, green's extra bit shifts neutral greys toward pink or green:
+    for example, 8-bit grey (87, 87, 87) rounds to (11, 21, 11) which decodes to (90, 85, 90).
+    Choosing between ``2*r`` and ``2*r + 1`` by decoded 8-bit distance picks 22 -> (90, 89, 90).
+    """
+    r = np.asarray(red, dtype=np.int64)
+    low = np.minimum(2 * r, 63)
+    high = np.minimum(2 * r + 1, 63)
+    target = (r * 255 + 15) // 31
+    d_low = np.abs((low * 255 + 31) // 63 - target)
+    d_high = np.abs((high * 255 + 31) // 63 - target)
+    chosen = np.where(d_high < d_low, high, low)
+    return int(chosen) if np.ndim(red) == 0 else chosen.astype(np.uint32)
+
+
+def _packed(pixels, info, *, neutralGreys=True):
+    if (neutralGreys and info.bpp == 16 and info.red_bpp == 5 and info.green_bpp == 6
+            and info.blue_bpp == 5 and info.alpha_bpp == 0):
+        red = np.floor(pixels[..., 0] * 31 + 0.5).astype(np.uint32)
+        green = np.floor(pixels[..., 1] * 63 + 0.5).astype(np.uint32)
+        blue = np.floor(pixels[..., 2] * 31 + 0.5).astype(np.uint32)
+        neutral = ((np.abs(pixels[..., 0] - pixels[..., 1]) <= 1e-6)
+                   & (np.abs(pixels[..., 1] - pixels[..., 2]) <= 1e-6)
+                   & (red == blue))
+        if np.any(neutral):
+            green = np.where(neutral, neutralRgb565Green(red), green)
+        words = (red << info.red_shl) | (green << info.green_shl) | (blue << info.blue_shl)
+    else:
+        words = np.zeros(pixels.shape[:2], dtype=np.uint32)
+        for channel, bits, shift in zip(range(4),
+                                        (info.red_bpp, info.green_bpp, info.blue_bpp, info.alpha_bpp),
+                                        (info.red_shl, info.green_shl, info.blue_shl, info.alpha_shl)):
+            if bits:
+                quantized = np.floor(pixels[..., channel] * ((1 << bits) - 1) + 0.5).astype(np.uint32)
+                words |= quantized << shift
     words = np.flip(words, axis=0)
     if info.bpp == 24:
         return words.astype('<u4').view(np.uint8).reshape((-1, 4))[:, :3].tobytes()
@@ -266,13 +297,21 @@ def _packed(pixels, info):
 
 
 def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, grim=False, dither=False,
-              avoidFullbright=False):
+              avoidFullbright=False, maxMips=kRetailMaxMips, neutralGreys=True):
     """Encode editable cel pixels, not Blender shaders. HDR values clamp to [0,1].
 
     Every input cel uses normalized numeric channels in the decoder's domain.
-    Packed fields round to nearest. Indexed output quantizes RGB to bytes, then
-    chooses the nearest CMP entry in RGB space. Alpha below 0.5 uses reserved
-    palette index zero; opaque pixels cannot reuse that index.
+    Packed fields round to nearest. For RGB565, ``neutralGreys=True`` (the default) snaps
+    neutral grey pixels' 6-bit green channel to the value decoding nearest to their shared
+    5-bit red/blue value (fixing pink-tinted greys such as (87,87,87) -> (90,85,90) to
+    (90,89,90)). Indexed output quantizes RGB to bytes, then chooses the nearest CMP entry
+    in RGB space. Alpha below 0.5 uses reserved palette index zero; opaque pixels cannot
+    reuse that index.
+
+    ``maxMips`` caps the generated mip chain length including the base image. The default is
+    4 (``kRetailMaxMips``), matching retail JK/MotS's four texture slots and stopping when
+    either dimension reaches 1 pixel. Pass ``maxMips=1`` (or use ``encodeSkyMat``) for sky
+    textures so retail does not select a tiny mip at infinity.
 
     ``dither=True`` (Indexed only) replaces the nearest entry with an ordered 4x4
     (Bayer) pattern of two entries where the pattern's average is enough closer to
@@ -292,6 +331,8 @@ def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, gr
     """
     if encoding not in kMatColorFormats:
         raise ValueError(f'Unknown MAT encoding: {encoding}')
+    if type(maxMips) is not int or not 1 <= maxMips <= 32:
+        raise ValueError('MAT maxMips must be an integer from 1 to 32')
     if grim and encoding != 'INDEXED':
         raise ValueError('Grim Fandango MAT textures require Indexed encoding')
     if dither and encoding != 'INDEXED':
@@ -327,14 +368,22 @@ def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, gr
         coverage = [_dither_mask(cel, width, height) if dither else None]
         # Grim readers advance to the next cel directly after its base pixels.
         if generateMipmaps and not grim:
-            while levels[-1].shape[0] > 1 or levels[-1].shape[1] > 1:
+            # JK/MotS have four texture slots and right-shift both dimensions.
+            while len(levels) < maxMips and min(levels[-1].shape[:2]) > 1:
                 levels.append(_next_mip(levels[-1], encoding == 'INDEXED' or info.alpha_bpp > 0))
                 coverage.append(None if coverage[-1] is None else _next_coverage(coverage[-1]))
         output.extend(mmm_serf.pack(width, height, int(transparent), 0, 0, len(levels)))
         for level, masked in zip(levels, coverage):
             if colors is None:
-                output.extend(_packed(level, info))
+                output.extend(_packed(level, info, neutralGreys=neutralGreys))
             else:
                 output.extend(_indexed(level, colors, transparent, None if masked is None else masked >= 0.5,
                                        fullbright, avoidFullbright))
     return bytes(output)
+
+
+def encodeSkyMat(cels, encoding='RGBA32', palette=None, *, dither=False, avoidFullbright=False,
+                 neutralGreys=True):
+    """Sky texture preset: emit 1 mip level so retail never selects a tiny mip at infinity."""
+    return encodeMat(cels, encoding, palette, generateMipmaps=False, grim=False, dither=dither,
+                     avoidFullbright=avoidFullbright, maxMips=kSkyMaxMips, neutralGreys=neutralGreys)
