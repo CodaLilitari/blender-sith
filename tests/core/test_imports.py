@@ -24,6 +24,7 @@ from sith.key.keyValidation import validateKeyForTarget
 from sith.model.model3doLoader import load3do
 from sith.model.model3doWriter import save3do
 from sith.model.model3doEdit import sortWalkableFacesFirst
+from sith.model.hierarchyTransplant import checkSlot18Safety, transplantHierarchy, transplantHierarchyFiles
 from sith.model.model3doBinary import readBinary3do, encodeBinary3do
 from sith.material import ColorMap, exportMat
 from sith.material.mat import _read_header, _read_mipmap, readMatRaw
