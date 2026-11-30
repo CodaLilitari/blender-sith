@@ -16,7 +16,9 @@ reconstructed from JK.EXE 1.01 by OpenJKDF2:
   position by the difference of the two models' insert offsets (``sithThing_CreateThing``).
 - ``AttachThingToThingEx(part, body, 0x8)`` attaches with ``SITH_ATTACH_NOMOVE``: whenever the
   body moves the engine puts the part at ``body.orient * offset + body.position``
-  (``sithCollision``) and turns it with the body (``sithCollision_RotateThing``).
+  (``sithCollision_MoveThing``). It turns the part with the body only when the body's turn goes
+  through ``sithCollision_RotateThing`` (physics rotation); ``SetThingLook`` and the AI's own turning
+  write the body's orientation alone, so a COG that turns the body turns the part too.
 - KEYs started in the same COG call advance on the same engine clock.
 
 So a model with more nodes than 64 can be divided into parts that each stay within one puppet.
