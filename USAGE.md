@@ -11,7 +11,7 @@ A quick guide to importing, editing and exporting game models, animations and te
 | 🖼️ **MAT Textures** | [Import](#️-importing-mat-textures) · [Export](#exporting-mat-textures) · [Export options](#mat-export-options) · [Encodings](#encodings) |
 | 📤 **MAT Export Locations** | [Outliner](#outliner) · [Image Editor](#image-editor) · [Material Properties](#material-properties) |
 | 🎛️ **Editing** | [3DO properties](#️-editing-3do-properties) · [Object properties](#-object-3do-properties) · [Face properties](#-mesh-face-properties) · [Extra Light preview](#extra-light-preview) |
-| 🔍 **Audits** | [Sith Audits panel](#-auditing-models) · [Check Retail Limits](#check-retail-limits) · [Colour Pieces](#colour-pieces-and-restore-colours) · [Audit Files](#audit-files) · [Reseat KEYs](#reseat-keys) |
+| 🔍 **Audits** | [Sith Audits panel](#-auditing-models) · [Check Retail Limits](#check-retail-limits) · [Colour Pieces](#colour-pieces-and-restore-colours) · [Audit Files](#audit-files) · [Slot Ownership](#slot-ownership) · [Reseat KEYs](#reseat-keys) |
 | 🔧 **Help** | [Troubleshooting](#-troubleshooting) · [Compatibility notes](docs/blender-compatibility.md) · [Technical reference](docs/README.md) |
 
 ## 📥 Importing 3DO Models
@@ -451,6 +451,7 @@ Text `<3DO file> - <check>`: a summary, then the complete report.
 | **KEY Folder** | Blank | The KEYs to audit. Blank uses the `key` folder beside the 3DO. |
 | **KEY Files** | Blank | Comma-separated file names in the KEY folder, for a shorter run. Blank audits every `.key` file. Names match without case, as in the game; two files whose names differ only in case are refused. |
 | **Step** | 2 | Sample each KEY every **Step** frames from frame 0, up to one frame before its end (`FRAMES - 1`) at most. |
+| **Through Last Frame** | Off | Also sample each KEY's last interval, up to `FRAMES` itself: the pose a KEY that holds at its end stops on. Applies to joint gaps, seat offsets and floor contact. Off matches earlier reports. |
 | **Joint Gaps** | On | Find lines of sight through each joint that meet no polygon (daylight), in every sampled pose ([joint gaps](docs/audits/articulation.md)). The slowest check. |
 | **Seat Offsets** | On | Measure how far each KEY moves each node from its seat in the reference pose. |
 | **Floor Contact** | On | Find samples where the model goes under the engine floor or its lowest point floats above it ([floor contact](docs/audits/ground.md)). |
@@ -471,6 +472,41 @@ Text `<3DO file> - <check>`: a summary, then the complete report.
 The floor is where physics holds a standing player, not the model's lowest
 point. Jumps, falls, deaths and swims float or sink by design. Floor Contact does
 not measure foot slip; the Python and MCP audits can.
+
+Compare two runs only when they used the same **Step** and **Through Last Frame**.
+The KEY lint always reads each KEY to its end.
+
+### Slot Ownership
+
+A KEY track drives a hierarchy slot by number, not by name. A model that puts a
+body joint under a slot some animation drives hands that body part to that
+animation. This check compares which body geometry each track moves on a model
+with what it moved on the 3DO the KEYs were made for
+([slot ownership](docs/audits/slot-ownership.md)).
+
+1. Click **Slot Ownership** and select the model: a 3DO file, or a GOB that holds it.
+2. Set the **Reference 3DO**, the puppet and the KEYs in the file browser's side panel.
+3. Click **Slot Ownership**.
+
+The report goes to the Text `<3DO file> - Slot Ownership`: a summary, then the
+complete report. For a model in a GOB the Text is named by the internal path, so
+two models with one file name keep separate reports. No file is written.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| **Model in GOB** | Blank | For a GOB: the complete internal path of the 3DO, such as `3do/world/ky.3do`. A GOB can hold the same file name in two folders; name the one the game uses in that role. |
+| **Reference 3DO** | Blank | The 3DO the KEYs were authored against: stock `ky.3do` for Kyle's KEYs, the character's own gameplay 3DO for its private KEYs. Required. |
+| **Puppet** | Blank | The PUP the game uses in this role. Every KEY row of every mode is checked. Blank checks the **KEY Files** only. |
+| **KEY Folder** | Blank | The folder the game loads these KEYs from, after mod precedence. Blank uses the `key` folder beside the selected file. |
+| **KEY Files** | Blank | Comma-separated file names in the KEY folder. With a **Puppet**: KEYs to check as well, such as clips a COG plays directly. Without one: the KEYs to check, and blank checks every `.key` file. |
+| **Body Nodes** | Blank | Comma-separated names of the model's nodes that carry body geometry on nonstandard slots, such as a snout. Each name must match one node. |
+| **Body Slots** | Blank | Comma-separated slot numbers of such nodes, for a fixed slot in one file. |
+
+The status is **conflict** when a track moves body geometry it did not move on the
+reference, **review** when a mesh on a formerly empty slot moves (a sword is a
+legitimate example), and **clear** otherwise. A track that only holds its node at
+the model's own bind frame is not reported. A KEY or model that cannot be read
+stops the check. A clear result still needs a look in the game.
 
 ### Reseat KEYs
 

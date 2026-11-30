@@ -55,6 +55,15 @@ def lift(height):
     return key_text([(0, [(0, (0, 0, 0))]), (1, [(0, (0, 0, 0)), (2, (0, 0, height))])])
 
 
+def late_lift(height, frames=10):
+    """Node 1 on its seat at every whole frame; its last entry's delta lifts it over the last interval."""
+    still = "ENTRIES 1\n0: 0 0x0 0 0 0 0 0 0\n   0 0 0 0 0 0"
+    late = f"ENTRIES 2\n0: 0 0x0 0 0 0 0 0 0\n   0 0 0 0 0 0\n1: {frames - 1} 0x1 0 0 0 0 0 0\n   0 0 {height!r} 0 0 0"
+    return "\n".join(["# Synthetic audit smoke KEY", "SECTION: HEADER", "FLAGS 0x0", "TYPE 0x0", f"FRAMES {frames}",
+                      "FPS 15", "JOINTS 2", "SECTION: KEYFRAME NODES", "NODES 2", "NODE 0", "MESH NAME n0", still,
+                      "NODE 1", "MESH NAME n1", late]) + "\n"
+
+
 # Kyle's layout, which reseat_keys needs: (name, parent).
 KYLE = [("$$$dummy", -1), ("$$$dummy", 0), ("k_hip", 0), ("k_torso", 1), ("k_lthigh", 2), ("k_rthigh", 2),
         ("k_lshouldr", 3), ("k_lforearm", 6), ("k_lhand", 7), ("k_rshouldr", 3), ("k_rforearm", 9), ("k_rhand", 10),
@@ -100,6 +109,21 @@ async def check(config_path, evidence):
                     encoding="utf-8")
     (kyle_keys / "kystand1.key").write_text(kyle_key(0.0, 1), encoding="utf-8")
     (kyle_keys / "saber.key").write_text(kyle_key(0.004, 4), encoding="utf-8")
+    # A KEY that leaves its seat only over its last interval, for to_end.
+    late = inputs / "late"
+    late.mkdir()
+    (late / "late.key").write_text(late_lift(0.004), encoding="utf-8")
+    # Slot ownership: the KEYs' own rig, and a model that hangs its torso from slot 3, which fidget.key drives.
+    roles, role_keys = inputs / "roles", inputs / "roles" / "key"
+    role_keys.mkdir(parents=True)
+    meshes = [("lower", *box((-R, -D, -H), (R, D, O))), ("upper", *box((-R, -D, -O), (R, D, H)))]
+    (roles / "owner.3do").write_text(model_text(meshes, [("root", -1, -1), ("hip", 0, 0), ("torso", 0, 1)]),
+                                     encoding="utf-8")
+    (roles / "picker.3do").write_text(model_text(meshes, [("root", -1, -1), ("hip", 0, 0), ("torso", 3, 1),
+                                                          ("carrier", 0, -1)]), encoding="utf-8")
+    (role_keys / "fidget.key").write_text(key_text([(3, [(0, (0.01, 0, 0))])], joints=4), encoding="utf-8")
+    (role_keys / "hold.key").write_text(key_text([(3, [(0, (0, 0, 0))])], joints=4), encoding="utf-8")
+    (roles / "picker.pup").write_text("Mode=0\nstand hold.key 0 0 0\nfidget fidget.key 32 1 1\n", encoding="utf-8")
     # This disposable config authorizes only the synthetic inputs created here.
     config.update(read_roots=[str(inputs)], job_root=str(evidence / "jobs"))
     scoped = evidence / "config.json"
@@ -115,6 +139,10 @@ async def check(config_path, evidence):
         ("articulation", "audit_articulation", {"model_path": str(model), "key_dir": str(keys), "step": 1.0,
                                                 "reference_key": stand, "zero_rotations": True},
          {"articulation": "review", "seat_offsets": "off_seat"}),
+        ("articulation_stops_before_the_end", "audit_articulation",
+         {"model_path": str(model), "key_dir": str(late), "step": 1.0}, {"seat_offsets": "on_seat"}),
+        ("articulation_to_end", "audit_articulation",
+         {"model_path": str(model), "key_dir": str(late), "step": 1.0, "to_end": True}, {"seat_offsets": "off_seat"}),
         ("ground", "audit_ground", {"model_path": str(model), "key_dir": str(keys), "keys": ["sink.key", "still.key"],
                                     "floor": "rest"}, {"ground": "review"}),
         ("lint", "lint_keys", {"key_dir": str(keys), "model_path": str(model)}, {"lint": "incompatible"}),
@@ -122,6 +150,12 @@ async def check(config_path, evidence):
             {"name": "First", "model_path": str(model), "key_dir": str(keys), "keys": ["lift.key"]},
             {"name": "Second", "model_path": str(model), "key_dir": str(other)}], "custom": 0},
          {"track_slots": "incompatible"}),
+        ("slot_ownership", "audit_slot_ownership",
+         {"reference_path": str(roles / "owner.3do"), "model_path": str(roles / "picker.3do"),
+          "key_dir": str(role_keys), "pup_path": str(roles / "picker.pup")}, {"slot_ownership": "conflict"}),
+        ("slot_ownership_own_rig", "audit_slot_ownership",
+         {"reference_path": str(roles / "owner.3do"), "model_path": str(roles / "owner.3do"),
+          "key_dir": str(role_keys)}, {"slot_ownership": "clear"}),
         ("reseat", "reseat_keys", {"model_path": str(kyle), "key_dir": str(kyle_keys),
                                    "stand_key": str(kyle_keys / "kystand1.key")}, {"reseat": "reseated"}),
     ]
@@ -129,7 +163,7 @@ async def check(config_path, evidence):
     async with Client(params) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
         missing = {"audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys",
-                   "audit_track_slots", "reseat_keys"} - tools
+                   "audit_track_slots", "audit_slot_ownership", "reseat_keys"} - tools
         if missing:
             raise AssertionError(f"Missing audit tools: {sorted(missing)}")
         for label, tool, arguments, expected in cases:
@@ -161,6 +195,10 @@ async def check(config_path, evidence):
                                                                        "reference_key": stand}),
             "path_in_key_subset": ("lint_keys", {"key_dir": str(inputs), "keys": ["key/lift.key"]}),
             "reseat_without_seats": ("reseat_keys", {"model_path": str(kyle), "key_dir": str(kyle_keys)}),
+            "to_end_without_test_poses": ("audit_segmentation", {"model_path": str(model), "to_end": True}),
+            "slot_ownership_member_outside_a_gob": ("audit_slot_ownership", {
+                "reference_path": str(roles / "owner.3do"), "model_path": str(roles / "picker.3do"),
+                "key_dir": str(role_keys), "model_member": "3do/picker.3do"}),
         }
         for label, (tool, arguments) in denials.items():
             denied = await client.call_tool(tool, arguments)

@@ -79,7 +79,7 @@ model. The [audit index](audits/README.md) lists every status.
 | --- | --- | --- | --- | --- |
 | Engine-equivalent posing | `sith.audit.pose` | `poseModel`, `PoseLayer`, `PoseLayer.playKey`, `restPose`, `keyFrameTimes` | all | [module docstring](../sith/audit/pose.py) |
 | Model and KEY slots | `sith.key.modelBinding` | `auditModelKey` | 6, 7 | [binding audit](MCP.md#will-this-key-animate-the-intended-joint) |
-| Animation slot ownership across native bodies | `sith.audit.slotownership` | `auditSlotOwnership`, `auditFiles` or source CLI | 7 | [ownership, PUP and package roles](audits/slot-ownership.md) |
+| Animation slot ownership across native bodies | `sith.audit.slotownership` | `auditSlotOwnership`, `auditFiles` or source CLI; MCP `audit_slot_ownership`; panel **Slot Ownership** | 7 | [ownership, PUP and package roles](audits/slot-ownership.md) |
 | Joint gaps (daylight) | `sith.audit.articulation` | `auditArticulation`, `articulationJoints`, `referencePose`, `KYLE_JOINTS` | 4, 7 | [articulation](audits/articulation.md) |
 | Seat offsets | `sith.audit.articulation` | `seatOffsets`, `loadKeyFolder` | 7 | [articulation](audits/articulation.md) |
 | Cut lint: islands, ownership, enclosure | `sith.audit.segmentation` | `auditSegmentation`, `zeroRotationPose`, `testPoses`, `pieceColours` | 3 | [segmentation](audits/segmentation.md) |
@@ -137,9 +137,11 @@ files ([USAGE](../USAGE.md#-auditing-models)).
 | 9. Acceptance | none; a game test | none | none |
 
 Some checks run only from Python: `removeFaces`, `keyPriorityReport`, `auditCameraReading`, carried
-weapon meshes (`CarriedMesh`), layered poses (`PoseSequence`) and sampling a KEY's last interval
-(`toEnd=True`). The MCP tools and the panel play each KEY alone. Their joint sweeps, floor checks
-and cut-lint test poses sample it up to `FRAMES - 1` at most; the engine plays on to `FRAMES`.
+weapon meshes (`CarriedMesh`) and layered poses (`PoseSequence`). The MCP tools and the panel play
+each KEY alone. Their joint sweeps, floor checks and cut-lint test poses sample it up to
+`FRAMES - 1` at most; the engine plays on to `FRAMES`. To sample that last interval too, pass
+`toEnd=True` in Python or `to_end` to the MCP tools, or turn on **Through Last Frame** in
+**Audit Files**.
 Contact slip of planted feet runs from Python and from `audit_ground` with `contacts`. The panel's
 **Floor Contact** measures only the floor and floating feet.
 

@@ -18,6 +18,15 @@ The program reads one PUP's explicit rows across every mode and records each use
 
 The Python entry point `auditSlotOwnership(reference, model, keys, bodySlots=(), bodyNodes=())` accepts parsed native objects and a dictionary of effective KEYs. For each active track it compares the body slots below its numerical index in the source and target parent trees. An off-bind constant entry can move a branch just as a changing rotation can. A track that gains control of a reference body joint leading to target geometry is a conflict. A mesh on a formerly empty endpoint is reported for inspection; a sword is a legitimate example. An unused slot or a childless marker with no mesh is harmless. Use a reference with the same canonical body indices. Private KEYs intentionally authored for a custom rig need their own reference.
 
+## From Blender or an agent
+
+The same audit runs from two more places. Both call `auditFiles`, so the inputs mean what the command's options mean.
+
+- **In Blender:** the **Sith Audits** panel has **Slot Ownership**. Select the 3DO or the GOB, then set **Model in GOB**, **Reference 3DO**, **Puppet**, **KEY Folder**, **KEY Files**, **Body Nodes** and **Body Slots** in the side panel. The report goes to a Text datablock. See [USAGE](../../USAGE.md#slot-ownership).
+- **Through the MCP companion:** `audit_slot_ownership(reference_path, model_path, key_dir, keys, pup_path, model_member, body_slots, body_nodes)`. With `pup_path`, `keys` names the direct KEYs to check besides the PUP's rows. Without it, `keys` selects the KEYs to check, and the default is the whole folder. The job copies the reference 3DO, the PUP and the KEY folder. From a GOB it copies only the named member, so an archive larger than one loose input still works, and the receipt records the member's and the archive's hashes. Read `audit.slot_ownership.status`: `clear`, `review` or `conflict`. The job's own `status` is `passed` whenever the audit ran, whatever it found. See [MCP](../MCP.md#tool-parameters).
+
+One difference from the command: there is no exit code. A KEY, PUP row or model that cannot be read ends the MCP job as `process_failed` with a diagnostic, and stops the panel command with an error.
+
 ## Protect a face or limb across revisions
 
 Once you identify a target-only facial mesh or limb carrier, pass its hierarchy name as `--body-node NAME`. Repeat the option to protect multiple parts. The checker resolves the exact name without regard to case on the selected model, requires a unique match with geometry in its branch, and records the resolved name and slot in `declared_body_slots`. A missing, ambiguous or empty declaration returns input error 2. `--body-slot N` remains available for a verified, fixed slot in a particular file.

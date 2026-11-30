@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import struct
 import tempfile
 from types import MethodType, SimpleNamespace
 from unittest import mock
@@ -91,6 +92,32 @@ def kyle_key(name, drop, frames=4):
     tracks = [(index, [entry(0, (x, y, z - drop if index == HIP else z + drop if index in THIGHS else z))])
               for index, (_, _, (x, y, z)) in enumerate(KYLE)]
     return key(name, tracks, joints=len(KYLE), frames=frames)
+
+
+def rig_3do(nodes):
+    """Hand-written 3DO 2.1 text of (name, parent, mesh) nodes at the origin, over a lower and an upper box."""
+    lines = ['SECTION: HEADER', '3DO 2.1', 'SECTION: MODELRESOURCE', 'MATERIALS 0', 'SECTION: GEOMETRYDEF',
+             'RADIUS 1', 'INSERT OFFSET 0 0 0', 'GEOSETS 1', 'GEOSET 0', 'MESHES 2']
+    for index, (name, (vertices, faces)) in enumerate((('lower', box((-R, -D, -H), (R, D, O))),
+                                                       ('upper', box((-R, -D, -O), (R, D, H))))):
+        lines += [f'MESH {index}', f'NAME {name}', 'RADIUS 1', 'GEOMETRYMODE 4', 'LIGHTINGMODE 3', 'TEXTUREMODE 3',
+                  f'VERTICES {len(vertices)}', *(f'{i}: {x!r} {y!r} {z!r} 0' for i, (x, y, z) in enumerate(vertices)),
+                  'TEXTURE VERTICES 1', '0: 0 0', 'VERTEX NORMALS', *(f'{i}: 0 0 1' for i in range(len(vertices))),
+                  f'FACES {len(faces)}',
+                  *(f'{i}: -1 0 4 3 3 0 4 ' + ' '.join(f'{v},0' for v in face) for i, face in enumerate(faces)),
+                  'FACE NORMALS', *(f'{i}: 0 0 1' for i in range(len(faces)))]
+    lines += ['SECTION: HIERARCHYDEF', f'HIERARCHY NODES {len(nodes)}']
+    for i, (name, parent, mesh) in enumerate(nodes):
+        children = [j for j, node in enumerate(nodes) if node[1] == i]
+        siblings = [j for j, node in enumerate(nodes) if node[1] == parent and j > i]
+        lines.append(f'{i}: 0x0 0x0 {mesh} {parent} {children[0] if children else -1} '
+                     f'{siblings[0] if siblings else -1} {len(children)} 0 0 0 0 0 0 0 0 0 {name}')
+    return '\n'.join(lines) + '\n'
+
+
+# The KEYs' own rig, and a model that hangs its torso from an extra slot.
+OWNER_RIG = (('root', -1, -1), ('hip', 0, 0), ('torso', 0, 1))
+PICKER_RIG = (('root', -1, -1), ('hip', 0, 0), ('torso', 3, 1), ('carrier', 0, -1))
 
 
 def digest(path):
@@ -182,7 +209,8 @@ class AuditPanelTests(SceneTestCase):
         panel = bpy.types.VIEW3D_PT_sith_audits
         self.assertEqual((panel.bl_space_type, panel.bl_region_type, panel.bl_category, panel.bl_label),
                          ('VIEW_3D', 'UI', 'Sith', 'Sith Audits'))
-        for name in ('check_retail_limits', 'colour_pieces', 'restore_colours', 'audit_files', 'reseat_keys'):
+        for name in ('check_retail_limits', 'colour_pieces', 'restore_colours', 'audit_files', 'audit_slot_ownership',
+                     'reseat_keys'):
             with self.subTest(operator=name):
                 self.assertTrue(getattr(bpy.ops.sith, name).get_rna_type().description)
         self.assertIn('can take minutes', app.AuditFiles.__doc__)
@@ -190,6 +218,14 @@ class AuditPanelTests(SceneTestCase):
         self.assertEqual((properties['step'].default, properties['reference'].default, properties['zero_rotations'].default),
                          (2.0, 'REST', True))
         self.assertIn('kystand1', properties['reference_key'].description)
+        self.assertIs(properties['to_end'].default, False)
+        self.assertIn('FRAMES itself', properties['to_end'].description)
+        ownership = bpy.ops.sith.audit_slot_ownership.get_rna_type()
+        self.assertIn('bind by slot number', ownership.description)
+        self.assertEqual({name: ownership.properties[name].default for name in
+                          ('model_member', 'reference_model', 'puppet', 'key_directory', 'key_files', 'body_nodes',
+                           'body_slots')}, dict.fromkeys(('model_member', 'reference_model', 'puppet', 'key_directory',
+                                                          'key_files', 'body_nodes', 'body_slots'), ''))
         reseat = bpy.ops.sith.reseat_keys.get_rna_type()
         for phrase in ('only for KEYs that change', 'only into the Output Folder', 'every model in that install',
                        'before and after on the same KEYs and step', "Kyle's hip layout only",
@@ -334,7 +370,7 @@ class AuditPanelTests(SceneTestCase):
         return model, keys, files
 
     def audit(self, model, **options):
-        values = dict(filepath=str(model), key_directory='', key_files='', step=1.0, joint_gaps=True,
+        values = dict(filepath=str(model), key_directory='', key_files='', step=1.0, to_end=False, joint_gaps=True,
                       seat_offsets=True, floor_contact=True, key_lint=True, reference='REST',
                       reference_key='kystand1.key', reference_frame=0.0, zero_rotations=True, move_size=0.065,
                       crouch_keys='kycrchgn.key, kycrchbk.key', lint_target='JKDF2')
@@ -371,6 +407,121 @@ class AuditPanelTests(SceneTestCase):
         self.assertEqual([row['name'] for row in gaps['keys']], ['lift.key', 'still.key'])
         self.assertIn('stand.key frame 0: KEY positions with zero rotation', gaps['parameters']['reference'])
         self.assertNotIn('boxes.3do - Floor Contact', bpy.data.texts)
+
+    def test_audit_files_through_last_frame_samples_the_end_of_the_last_interval(self):
+        model, keys, _ = self.write_files()
+        # On its seat at every whole frame; the last entry's delta lifts the torso over the last interval.
+        late = entry(9)
+        late.flags, late.deltaPosition = KeyframeFlag.PositionChange, Vector3f(0.0, 0.0, 0.004)
+        saveKey(key('late.key', [(0, [entry(0)]), (1, [entry(0), late])]), keys / 'late.key', 'synthetic')
+        options = dict(key_files='late.key', joint_gaps=False, floor_contact=False, key_lint=False)
+        self.assertEqual(self.audit(model, **options), {'FINISHED'})
+        text = bpy.data.texts['boxes.3do - Seat Offsets']
+        self.assertEqual(report_json(text)['status'], 'on_seat')
+        self.assertIn('Step: 1 frames\n', text.as_string())
+        self.assertEqual(self.audit(model, to_end=True, **options), {'FINISHED'})
+        seats = report_json(text)
+        self.assertEqual(seats['status'], 'off_seat')
+        self.assertEqual((seats['findings'][0]['key'], seats['findings'][0]['frame']), ('late.key', 10.0))
+        self.assertAlmostEqual(seats['findings'][0]['offset'], 0.004, places=6)
+        self.assertIs(seats['parameters']['toEnd'], True)
+        self.assertIn('Step: 1 frames, through the last frame\n', text.as_string())
+        self.assertEqual(self.audit(model, to_end=True, key_files='late.key', seat_offsets=False, key_lint=False),
+                         {'FINISHED'})
+        gaps = report_json(bpy.data.texts['boxes.3do - Joint Gaps'])
+        self.assertIs(gaps['parameters']['toEnd'], True)
+        self.assertEqual(gaps['totals']['poses'], 11)
+        self.assertIs(report_json(bpy.data.texts['boxes.3do - Floor Contact'])['to_end'], True)
+
+    # Slot Ownership
+
+    def write_roles(self):
+        roles = self.folder / 'roles'
+        keys = roles / 'key'
+        keys.mkdir(parents=True)
+        (roles / 'owner.3do').write_text(rig_3do(OWNER_RIG))
+        (roles / 'picker.3do').write_text(rig_3do(PICKER_RIG))
+        for name, offset in (('fidget.key', 0.01), ('fire.key', 0.02), ('hold.key', 0.0)):
+            saveKey(key(name, [(3, [entry(0, (offset, 0.0, 0.0))])], joints=4), keys / name, 'synthetic')
+        (roles / 'picker.pup').write_text('Mode=0\nstand HOLD.KEY 0 0 0\nMode=1, BasedOn=0\nfidget fidget.key 32 1 1\n')
+        files = {path: digest(path) for path in roles.rglob('*') if path.is_file()}
+        return roles, keys, files
+
+    def ownership(self, model, **options):
+        values = dict(filepath=str(model), model_member='', reference_model=str(Path(model).parent / 'owner.3do'),
+                      puppet='', key_directory='', key_files='', body_nodes='', body_slots='')
+        values.update(options)
+        return self.run_operator(app.AuditSlotOwnership, **values)
+
+    def test_slot_ownership_reports_tracks_that_move_foreign_body_and_changes_no_file(self):
+        roles, keys, files = self.write_roles()
+        self.assertEqual(self.ownership(roles / 'picker.3do'), {'FINISHED'})
+        self.assertEqual(files, {path: digest(path) for path in roles.rglob('*') if path.is_file()})
+        text = bpy.data.texts['picker.3do - Slot Ownership']
+        report = report_json(text)
+        self.assertEqual((report['status'], report['keys_checked']), ('conflict', 3))
+        self.assertEqual([(f['key'], f['slot'], f['new_body_slots']) for f in report['findings']],
+                         [('fidget.key', 3, [2]), ('fire.key', 3, [2])])
+        kinds, message = self.reports[-1]
+        self.assertEqual(kinds, {'WARNING'})
+        self.assertIn('conflict (2 foreign_body_motion) over 3 KEYs', message)
+        content = text.as_string()
+        self.assertIn('KEYs: 3 checked (0 from the puppet, 3 named)', content)
+        self.assertIn('fire.key: slot 3 (n3, here carrier): foreign_body_motion; body slots it now moves: 2', content)
+        # The KEYs' own rig is clear, and the report goes to its own text.
+        self.assertEqual(self.ownership(roles / 'owner.3do', key_files='fire.key'), {'FINISHED'})
+        self.assertEqual(self.reports[-1][0], {'INFO'})
+        self.assertEqual(report_json(bpy.data.texts['owner.3do - Slot Ownership'])['status'], 'clear')
+
+    def test_slot_ownership_reads_a_puppet_named_keys_and_a_packed_model(self):
+        roles, keys, _ = self.write_roles()
+        self.assertEqual(self.ownership(roles / 'picker.3do', puppet=str(roles / 'picker.pup')), {'FINISHED'})
+        text = bpy.data.texts['picker.3do - Slot Ownership']
+        report = report_json(text)
+        self.assertEqual((report['keys_checked'], [f['key'] for f in report['findings']]), (2, ['fidget.key']))
+        self.assertIn('KEYs: 2 checked (2 from the puppet, 0 named)', text.as_string())
+        self.assertEqual(self.ownership(roles / 'picker.3do', puppet=str(roles / 'picker.pup'), key_files='FIRE.KEY'),
+                         {'FINISHED'})
+        report = report_json(text)
+        self.assertEqual((report['keys_checked'], [f['key'] for f in report['findings']]), (3, ['fidget.key', 'fire.key']))
+        raw = (roles / 'picker.3do').read_bytes()
+        gob = roles / 'roles.gob'
+        gob.write_bytes(struct.pack('<4sII', b'GOB ', 20, 12 + len(raw)) + raw
+                        + struct.pack('<III128s', 1, 12, len(raw), b'3DO\\world\\Picker.3do'))
+        self.assertEqual(self.ownership(gob, model_member='3do/world/picker.3do', key_files='fire.key'), {'FINISHED'})
+        # A packed model's report is named by its internal path: a GOB can hold one name in two folders.
+        packed = next(t for t in bpy.data.texts if t[app.kAuditReportText] == '3do/world/picker.3do - Slot Ownership')
+        self.assertIsNot(packed, text)
+        report = report_json(packed)
+        self.assertEqual(report['status'], 'conflict')
+        self.assertEqual(report['model']['path'], '3DO/world/Picker.3do')
+        self.assertIn(f'Model: {gob} : 3do/world/picker.3do', packed.as_string())
+
+    def test_slot_ownership_declared_body_and_refusals(self):
+        roles, keys, _ = self.write_roles()
+        (roles / 'prop.3do').write_text(rig_3do(OWNER_RIG + (('blade', 2, 1),)))
+        self.assertEqual(self.ownership(roles / 'prop.3do', key_files='fire.key'), {'FINISHED'})
+        text = bpy.data.texts['prop.3do - Slot Ownership']
+        self.assertEqual(report_json(text)['status'], 'review')
+        self.assertEqual(self.ownership(roles / 'prop.3do', key_files='fire.key', body_nodes='Blade'), {'FINISHED'})
+        self.assertEqual(report_json(text)['status'], 'conflict')
+        self.assertIn('Declared body: blade (3)', text.as_string())
+        self.assertEqual(self.ownership(roles / 'prop.3do', key_files='fire.key', body_slots='3'), {'FINISHED'})
+        self.assertEqual(report_json(text)['status'], 'conflict')
+        before = text.as_string()
+        gob = roles / 'empty.gob'
+        gob.write_bytes(struct.pack('<4sII', b'GOB ', 20, 12) + struct.pack('<I', 0))
+        cases = [dict(filepath=str(keys / 'fire.key')), dict(reference_model=''),
+                 dict(reference_model=str(roles / 'missing.3do')), dict(key_directory=str(roles / 'missing')),
+                 dict(key_files='other.key'), dict(puppet=str(roles / 'missing.pup')), dict(body_slots='three'),
+                 dict(body_nodes='tail'), dict(model_member='3do/prop.3do'),
+                 dict(filepath=str(gob)), dict(filepath=str(gob), model_member='3do/prop.3do')]
+        for options in cases:
+            with self.subTest(options=options):
+                self.reports.clear()
+                self.assertEqual(self.ownership(roles / 'prop.3do', **{'key_files': 'fire.key', **options}), {'CANCELLED'})
+                self.assertEqual(self.reports[-1][0], {'ERROR'})
+        self.assertEqual(text.as_string(), before)
 
     def test_audit_files_refuses_bad_inputs_before_auditing(self):
         model, keys, _ = self.write_files()
