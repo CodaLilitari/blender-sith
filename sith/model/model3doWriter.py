@@ -24,11 +24,33 @@ from typing import List, TextIO, Tuple, Union
 
 _file_magic = "3DO"
 
-def save3do(model: Model3do, filePath: Union[Path, str], version: Union[Model3doFileVersion, Model3doFileFormat], headerComment: str, *, warnings=None):
-    """ Saves `model` to 3DO file """
+def save3do(model: Model3do, filePath: Union[Path, str], version: Union[Model3doFileVersion, Model3doFileFormat], headerComment: str, *, warnings=None, classicScalar21: bool = False, sortWalkableFacesFirst: bool = False, walkableMinNormalZ: float = 0.8):
+    """ Saves `model` to 3DO file.
+
+    ``classicScalar21=True`` enforces classic text 3DO 2.1 scalar-intensity output (writing
+    ``3DO 2.1``, scalar ``v_intensity`` vertex rows and scalar face ``extralight`` instead of
+    RGBA ``r g b a``, omitting Grim ``SHADOW`` lines, and rejecting colons in material names)
+    so RED's ``model-native-*`` authoring tools accept the export directly.
+
+    ``sortWalkableFacesFirst=True`` writes horizontal walkable top faces
+    (``normal.z > walkableMinNormalZ``, default ``0.8``) before other faces in each mesh,
+    preserving relative order within each group without mutating ``model``.
+    """
+    if classicScalar21:
+        if version == Model3doFileFormat.GrimFandango:
+            raise ValueError('Strict classic scalar 2.1 export applies to text 3DO only')
+        version = Model3doFileVersion.Version2_1
+        for matName in model.materials:
+            if ':' in matName:
+                raise ValueError(f"Classic scalar 2.1 material name cannot contain ':': {matName!r}")
+
     if version == Model3doFileFormat.GrimFandango:
         from .model3doBinary import encodeBinary3do
-        data = encodeBinary3do(model)
+        target = model
+        if sortWalkableFacesFirst:
+            from .model3doEdit import sortWalkableFacesFirst as _sort_walkable
+            target, _ = _sort_walkable(model, minNormalZ=walkableMinNormalZ)
+        data = encodeBinary3do(target)
         with open(filePath, 'wb') as stream:
             stream.write(data)
         return
@@ -74,7 +96,9 @@ def save3do(model: Model3do, filePath: Union[Path, str], version: Union[Model3do
     with open(filePath, 'w', encoding='utf-8') as f:
         _write_section_header(f, model, headerComment, version)
         _write_section_resources(f, model)
-        _write_section_geometry(f, model, version)
+        _write_section_geometry(f, model, version, classicScalar21=classicScalar21,
+                                sortWalkableFacesFirst=sortWalkableFacesFirst,
+                                walkableMinNormalZ=walkableMinNormalZ)
         _write_section_hierarchydef(f, model)
 
 def _vector_to_str(vector: Tuple[float, ...], compact: bool = True, align_width: int = 10) -> str:
@@ -200,7 +224,7 @@ def _write_faces(file: TextIO, faces: List[Mesh3doFace], version: Model3doFileVe
     writeNewLine(file)
     writeNewLine(file)
 
-def _write_mesh(file: TextIO, mesh: Mesh3do, version: Model3doFileVersion):
+def _write_mesh(file: TextIO, mesh: Mesh3do, version: Model3doFileVersion, *, classicScalar21: bool = False, sortWalkableFacesFirst: bool = False, walkableMinNormalZ: float = 0.8):
     writeCommentLine(file, "Mesh definition")
     writeKeyValue(file, "mesh", mesh.idx)
     writeNewLine(file)
@@ -211,7 +235,7 @@ def _write_mesh(file: TextIO, mesh: Mesh3do, version: Model3doFileVersion):
     writeKeyValue(file, "radius", _radius_to_str(mesh.radius))
     writeNewLine(file)
 
-    if mesh.shadow is not None and version == Model3doFileVersion.Version2_1:
+    if mesh.shadow is not None and version == Model3doFileVersion.Version2_1 and not classicScalar21:
         writeKeyValue(file, "shadow", int(mesh.shadow))
     writeKeyValue(file, "geometrymode", int(mesh.geometryMode))
     writeKeyValue(file, "lightingmode", int(mesh.lightMode))
@@ -222,9 +246,13 @@ def _write_mesh(file: TextIO, mesh: Mesh3do, version: Model3doFileVersion):
     _write_vertices(file, mesh.vertices, mesh.vertexColors, version)
     _write_tex_vertices(file, mesh.uvs)
     _write_vert_normals(file, mesh.normals)
-    _write_faces(file, mesh.faces, version)
+    faces = mesh.faces
+    if sortWalkableFacesFirst:
+        faces = ([face for face in faces if float(face.normal.z) > walkableMinNormalZ]
+                 + [face for face in faces if float(face.normal.z) <= walkableMinNormalZ])
+    _write_faces(file, faces, version)
 
-def _write_section_geometry(file: TextIO, model: Model3do, version: Model3doFileVersion):
+def _write_section_geometry(file: TextIO, model: Model3do, version: Model3doFileVersion, *, classicScalar21: bool = False, sortWalkableFacesFirst: bool = False, walkableMinNormalZ: float = 0.8):
     writeSectionTitle(file, "geometrydef")
 
     writeCommentLine(file, "Object radius")
@@ -250,7 +278,9 @@ def _write_section_geometry(file: TextIO, model: Model3do, version: Model3doFile
         writeNewLine(file)
 
         for mesh in geoset.meshes:
-            _write_mesh(file, mesh, version)
+            _write_mesh(file, mesh, version, classicScalar21=classicScalar21,
+                        sortWalkableFacesFirst=sortWalkableFacesFirst,
+                        walkableMinNormalZ=walkableMinNormalZ)
 
 def _write_section_hierarchydef(file: TextIO, model: Model3do):
     writeSectionTitle(file, "hierarchydef")

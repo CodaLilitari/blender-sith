@@ -669,6 +669,18 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
         default     = False,
     )
 
+    classic_scalar_21: bpy.props.BoolProperty(
+        name        = 'Strict Classic 2.1 Scalar',
+        description = 'Write classic text 3DO 2.1 with scalar vertex intensity rows and no Grim SHADOW lines, so RED model-native tools accept the export directly',
+        default     = False,
+    )
+
+    sort_walkable_faces_first: bpy.props.BoolProperty(
+        name        = 'Sort Walkable Faces First',
+        description = 'Write horizontal top faces (normal.z > 0.8) first in each mesh so retail collide=3 floor queries hit standable tops before side faces',
+        default     = False,
+    )
+
     export_textures: bpy.props.BoolProperty(
         name='Export Textures to MAT', default=False,
         description='Write the model\'s image textures and all bound cels to the MAT directory. Exports image pixels, not procedural shaders or preview lighting',
@@ -733,6 +745,9 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
         layout.prop(self, 'detail_levels')
         if self.version == Model3doFileVersion.Version2_1.name:
             layout.prop(self, 'fail_over_budget')
+        if not grim:
+            layout.prop(self, 'classic_scalar_21')
+        layout.prop(self, 'sort_walkable_faces_first')
         layout.prop(self, 'export_textures')
         if self.export_textures:
             textures = layout.column()
@@ -802,7 +817,9 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
                       textureDirectory16bit=getattr(self, 'texture_directory_16bit', 'mat16'),
                       textureAvoidFullbright=avoidFullbright,
                       textureMaxMips=getattr(self, 'texture_max_mips', 4),
-                      textureNeutralGreys=getattr(self, 'texture_neutral_greys', True))
+                      textureNeutralGreys=getattr(self, 'texture_neutral_greys', True),
+                      classicScalar21=getattr(self, 'classic_scalar_21', False) and version != Model3doFileFormat.GrimFandango,
+                      sortWalkableFacesFirst=getattr(self, 'sort_walkable_faces_first', False))
         except (AssertionError, ImportError, ValueError, OSError, RuntimeError) as e:
             print(f"\nAn exception was encountered while exporting object '{self.obj.name}' to 3DO format!\nError: {e}")
             self.report({'ERROR'}, f'Error: {e}')
@@ -925,6 +942,12 @@ class ExportKey(bpy.types.Operator, ExportHelper):
         precision   = 6
     )
 
+    pad_joints_64: bpy.props.BoolProperty(
+        name        = 'Pad JOINTS to 64',
+        description = 'Write JOINTS 64 in text KEY headers while keeping NODES and tracks intact, preventing retail rdPuppet_BuildJointMatrices out-of-bounds reads',
+        default     = False,
+    )
+
     obj   = None
 
     def draw(self, context):
@@ -935,6 +958,8 @@ class ExportKey(bpy.types.Operator, ExportHelper):
         types_layout.label(text='High Priority Node(s)')
         types_layout.prop(self, 'node_types', text='')
         layout.prop(self, 'fps')
+        if self.target != 'GRIM':
+            layout.prop(self, 'pad_joints_64')
 
     def invoke(self, context, event):
         self.flags       = context.scene.sith_key_flags
@@ -974,7 +999,8 @@ class ExportKey(bpy.types.Operator, ExportHelper):
             # The custom getter returns a default without storing it. Only a
             # value written by the setter is an explicit dialog/script override.
             nodeTypes = self.node_types if 'node_types' in self.properties else scene.sith_key_types
-            exportKey(self.obj, scene, self.filepath, target=self.target, fps=fps, flags=flags, nodeTypes=nodeTypes)
+            exportKey(self.obj, scene, self.filepath, target=self.target, fps=fps, flags=flags, nodeTypes=nodeTypes,
+                      padJoints64=getattr(self, 'pad_joints_64', False) and self.target != 'GRIM')
         except (AssertionError, ValueError, OSError, RuntimeError) as e:
             print(f"\nAn exception was encountered while exporting animation data of object '{self.obj.name}' to KEY file format!\nError: {e}")
             self.report({'ERROR'}, f'Error: {e}')

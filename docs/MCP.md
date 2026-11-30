@@ -73,7 +73,7 @@ Every parameter is checked before a job is created. A refused call returns a too
 | `audit_segmentation` | `model_path`, `reference_key` (none), `reference_frame` (0), `zero_rotations` (none), `key_dir` (none; adds test poses for separation), `keys` (all; needs `key_dir`), `step` (2), `geoset` (0), `detail` (`"review"`; also `high`, `info`), `to_end` (false; needs `key_dir`) |
 | `audit_articulation` | `model_path`, `key_dir`, `keys` (all), `step` (2), `reference_key` (none), `reference_frame` (0), `zero_rotations` (none), `joints` (`"derived"`, or `"kyle"` for Kyle's 15 joints), `scale` (1; multiplies the anchor lengths for a character of another size), `seat_offsets` (true), `geoset` (0), `to_end` (false) |
 | `audit_ground` | `model_path`, `key_dir`, `keys` (all), `step` (1), `floor` (`"engine"`; also `"rest"` or a height), `move_size` (0.065), `thing_height` (0), `crouch_keys` (none), `contacts` (none), `travel` (none), `geoset` (0), `to_end` (false) |
-| `lint_keys` | `key_dir`, `keys` (all), `model_path` (none), `target` (`"JKDF2"` or `"MOTS"`), `pops` (true) |
+| `lint_keys` | `key_dir`, `keys` (all), `model_path` (none), `target` (`"JKDF2"` or `"MOTS"`), `pops` (true), `loop_seam` (false; true or `"auto"`) |
 | `audit_track_slots` | `characters` (a list of `{name, model_path, key_dir, keys}`, `keys` optional), `custom` (18) |
 | `audit_slot_ownership` | `reference_path`, `model_path` (a `.3do`, or a `.gob` with `model_member`), `key_dir`, `keys` (see below), `pup_path` (none), `model_member` (none), `body_slots` (none), `body_nodes` (none) |
 | `reseat_keys` | `model_path`, `key_dir`, `keys` (all), `stand_key` (none), `stand_frame` (0), `rest_seats` (false), `waist_tuck` (0.0025), `waist_lift` (0), `check` (true) |

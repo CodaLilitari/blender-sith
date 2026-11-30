@@ -398,8 +398,13 @@ def audit_lint(request, progress):
         header = keylint.lintKeyHeader(key, model, target=parameters["target"])
         pops = None
         if parameters["pops"]:
+            loopKw = {}
+            if parameters.get("loop_seam", False):
+                if "loopSeam" not in inspect.signature(keylint.scanKeyPops).parameters:
+                    raise RuntimeError("This add-on does not support loop_seam wrap checks; update the add-on")
+                loopKw = {"loopSeam": parameters["loop_seam"]}
             try:
-                pops = keylint.scanKeyPops(key, model)
+                pops = keylint.scanKeyPops(key, model, **loopKw)
             except ValueError as exc:
                 pops = {"status": "not_scanned", "reason": str(exc)[:256], "issue_counts": {}, "findings": []}
         statuses = [header["status"]] + ([pops["status"]] if pops and pops["status"] != "not_scanned" else [])

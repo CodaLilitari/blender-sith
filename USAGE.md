@@ -74,6 +74,8 @@ Recovery may leave missing geometry or joints.
 | **Bake Pivots** | Off | Write zero pivots, retaining the surface in exported vertices. Use this to discard obsolete native offsets or recover the earlier zero-pivot workflow. The Blender scene is unchanged. |
 | **Detail Levels** | 1 | Write this many geosets, 1 to 4, each a full copy of the model. The game picks a geoset by distance, so copies keep full detail far away. |
 | **Fail Over Retail Limits** | Off | Shown for 2.1. Stop the export, writing nothing, when the model is over the JKDF2/MOTS limits. When off, the export only warns. |
+| **Strict Classic 2.1 Scalar** | Off | Write strict classic text 3DO 2.1 with scalar vertex intensity rows (`x y z i`) and no Grim `SHADOW` lines, so RED's `model-native-*` accepts the export directly. |
+| **Sort Walkable Faces First** | Off | Write horizontal top faces (`normal.z > 0.8`) first in each mesh for retail `collide=3` standable 3DO architecture. |
 | **Export Textures to MAT** | Off | Export the model's image textures; reveals the options below. |
 
 Disable **Sync Mesh List with Node Hierarchy** to keep Blender traversal order instead.
@@ -201,6 +203,7 @@ Text and Grim Fandango binary KEY files are detected automatically.
 | **Flags** | Preserve KEY header metadata for format completeness; not the original Sith game's playback controls. See the menu choices below. |
 | **High Priority Node(s)** | Select which 3DO node types use the animation track's high blending priority. Enter a hex mask; default `FFFF`. |
 | **Frame Rate** | Playback FPS, initially taken from the scene; fractional values are supported. |
+| **Pad JOINTS to 64** | Off by default. Write `JOINTS 64` in text KEY headers while keeping `NODES` and tracks intact, preventing retail `rdPuppet_BuildJointMatrices` out-of-bounds reads. |
 
 #### Target Choices
 

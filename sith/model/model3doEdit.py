@@ -52,7 +52,8 @@ import numpy as np
 from .model3do import Mesh3doFace
 from ..types import Vector3f
 
-__all__ = ['copyModel', 'removeFaces', 'weldPositions', 'componentLabels', 'polygonNormal', 'triangulatePolygon']
+__all__ = ['copyModel', 'removeFaces', 'sortWalkableFacesFirst', 'weldPositions', 'componentLabels',
+           'polygonNormal', 'triangulatePolygon']
 
 
 def copyModel(model):
@@ -456,5 +457,61 @@ def removeFaces(model, meshIdx: int, faces: Iterable[int], *, geoset: int = 0, c
         'repeated_edges_after': _repeatedEdges(newFaces, welded),
         'unused_vertices': len(positions) - len(usedVertices),
         'face_map': faceMap,
+    }
+    return out, report
+
+
+def sortWalkableFacesFirst(model, *, minNormalZ: float = 0.8):
+    """Return a copy of ``model`` with walkable horizontal faces (``normal.z > minNormalZ``) first.
+
+    Retail JK/MotS floor collision queries for ``collide=3`` standable 3DO architecture inspect
+    mesh faces in stored order. Writing horizontal top faces (``normal.z > 0.8`` by default,
+    matching Lumen Stage Q's floor-query rule) before wall/underside faces keeps relative order
+    within each group while preventing side faces from preempting floor hits.
+    """
+    if not isinstance(minNormalZ, (int, float)) or isinstance(minNormalZ, bool) or not np.isfinite(minNormalZ):
+        raise ValueError('minNormalZ must be a finite number')
+    threshold = float(minNormalZ)
+    if not -1.0 <= threshold <= 1.0:
+        raise ValueError('minNormalZ must lie in [-1, 1]')
+    out = copyModel(model)
+    totalFaces = 0
+    walkableFaces = 0
+    meshesReordered = 0
+    meshes = []
+    for geosetIdx, geoset in enumerate(out.geosets):
+        for meshIdx, mesh in enumerate(geoset.meshes):
+            walkable = []
+            other = []
+            for oldIdx, face in enumerate(mesh.faces):
+                if float(face.normal.z) > threshold:
+                    walkable.append((oldIdx, face))
+                else:
+                    other.append((oldIdx, face))
+            ordered = walkable + other
+            reordered = [oldIdx for oldIdx, _ in ordered] != list(range(len(mesh.faces)))
+            if reordered:
+                meshesReordered += 1
+            mesh.faces = [face for _, face in ordered]
+            faceMap = [-1] * len(ordered)
+            for newIdx, (oldIdx, _) in enumerate(ordered):
+                faceMap[oldIdx] = newIdx
+            totalFaces += len(ordered)
+            walkableFaces += len(walkable)
+            meshes.append({
+                'geoset': geosetIdx,
+                'mesh': meshIdx,
+                'name': mesh.name,
+                'faces': len(ordered),
+                'walkable_faces': len(walkable),
+                'reordered': reordered,
+                'face_map': faceMap,
+            })
+    report = {
+        'min_normal_z': threshold,
+        'total_faces': totalFaces,
+        'walkable_faces': walkableFaces,
+        'meshes_reordered': meshesReordered,
+        'meshes': meshes,
     }
     return out, report

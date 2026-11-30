@@ -9,7 +9,7 @@ import numpy as np
 from sith.audit.keylint import (Character, PopLimits, keyPriorityReport, lintKeyHeader,
                                 rotationAngle, scanKeyPops, trackRegistry)
 from sith.audit.pose import PoseLayer, rotationMatrix
-from sith.key.key import Key, Keyframe, KeyframeFlag, KeyMarker, KeyMarkerType, KeyNode
+from sith.key.key import Key, KeyFlag, Keyframe, KeyframeFlag, KeyMarker, KeyMarkerType, KeyNode
 from sith.key.keyEuler import eulerTwin, nearestEuler, unwrapEuler
 from sith.key.keyLoader import loadKey
 from sith.key.keyWriter import saveKey
@@ -468,6 +468,58 @@ class RegistryTests(unittest.TestCase):
             trackRegistry([twice])
         with self.assertRaises(ValueError):
             trackRegistry([self.a], custom='kyle')
+
+
+class LoopWrapSeamTests(unittest.TestCase):
+    def test_smooth_looping_key_passes_wrap_seam_check(self):
+        # Smooth triangle wave returning to 0 at frame 10 (FRAMES=10): 0 -> +20 -> 0.
+        k = key({0: [entry(0, (0, 0, 0), (0, 4, 0)), entry(5, (0, 20, 0), (0, -4, 0))]}, frames=10)
+        k.flags = KeyFlag.Loop
+        report = scanKeyPops(k, loopSeam=True)
+        self.assertTrue(report['loop_seam_checked'])
+        self.assertEqual((report['status'], report['issue_counts']), ('consistent', {}))
+
+    def test_discontinuous_wrap_seam_flagged_when_enabled_or_auto_looping(self):
+        # Ends at yaw=30 at FRAMES=10 while frame 0 is yaw=0 -> 30 deg snap on wrap.
+        k = key({1: [entry(0, (0, 0, 0), (0, 3, 0))]}, frames=10)
+        k.flags = KeyFlag.Loop
+        # Default loopSeam=False keeps existing behavior untouched.
+        self.assertEqual(scanKeyPops(k)['issue_counts'], {})
+        self.assertFalse(scanKeyPops(k)['loop_seam_checked'])
+        # Explicit loopSeam=True and loopSeam='auto' (for looping flags) flag loop_wrap_seam.
+        for mode in (True, 'auto'):
+            with self.subTest(loopSeam=mode):
+                report = scanKeyPops(k, loopSeam=mode)
+                self.assertTrue(report['loop_seam_checked'])
+                self.assertEqual((report['status'], report['issue_counts']), ('review', {'loop_wrap_seam': 1}))
+                finding = report['findings'][0]
+                self.assertEqual((finding['index'], finding['frame'], finding['wrap_to_frame']), (1, 10.0, 0.0))
+                self.assertAlmostEqual(finding['angle'], 30.0, places=3)
+        # Non-looping KEY skips wrap-seam check under 'auto', but checks if explicitly True.
+        k.flags = KeyFlag.NoLoop
+        auto_nonloop = scanKeyPops(k, loopSeam='auto')
+        self.assertFalse(auto_nonloop['loop_seam_checked'])
+        self.assertEqual(auto_nonloop['issue_counts'], {})
+        self.assertEqual(scanKeyPops(k, loopSeam=True)['issue_counts'], {'loop_wrap_seam': 1})
+
+    def test_position_wrap_seam_and_euler_form_switch_on_wrap(self):
+        # Position jump across FRAMES -> 0.
+        pos_entry = entry(0, pos=(0.0, 0.0, 0.0))
+        pos_entry.flags = KeyframeFlag.PositionChange
+        pos_entry.deltaPosition = Vector3f(0.0, 0.0, 0.01)  # reaches z=0.1 at frame 10 != 0.0
+        k_pos = key({0: [pos_entry]}, frames=10)
+        report = scanKeyPops(k_pos, loopSeam=True)
+        self.assertEqual(report['issue_counts'], {'loop_wrap_seam': 1})
+        self.assertAlmostEqual(report['findings'][0]['distance'], 0.1, places=5)
+
+        # Continuous orientation wrap stored in Euler twin form triggers loop_form_switch.
+        rot = (10.0, 20.0, 30.0)
+        twin = eulerTwin(rot)
+        k_twin = key({0: [entry(0, rot), entry(5, twin)]}, frames=10)
+        report_twin = scanKeyPops(k_twin, loopSeam=True)
+        self.assertEqual(report_twin['issue_counts'], {'form_switch': 1, 'loop_form_switch': 1})
+        with self.assertRaises(ValueError):
+            scanKeyPops(k_pos, loopSeam='always')
 
 
 if __name__ == '__main__':

@@ -738,13 +738,17 @@ class Service:
                       "geoset": geoset, "to_end": to_end}
         return self.audit_job("ground", parameters, {"ground": AUDIT_STATUSES["ground"]}, model=model, keys=listing)
 
-    def lint_keys(self, key_dir, keys=None, model_path=None, target="JKDF2", pops=True):
+    def lint_keys(self, key_dir, keys=None, model_path=None, target="JKDF2", pops=True, loop_seam=False):
         choice("target", target, ("JKDF2", "MOTS"))
         flag("pops", pops)
+        if not isinstance(loop_seam, bool) and loop_seam != "auto":
+            raise ValueError("loop_seam must be true, false or 'auto'")
+        if loop_seam and not pops:
+            raise ValueError("loop_seam requires pops")
         model = self.source(model_path) if model_path is not None else None
         listing = self.key_folder(key_dir, keys)
-        return self.audit_job("lint", {"target": target, "pops": pops}, {"lint": AUDIT_STATUSES["lint"]},
-                              model=model, keys=listing)
+        return self.audit_job("lint", {"target": target, "pops": pops, "loop_seam": loop_seam},
+                              {"lint": AUDIT_STATUSES["lint"]}, model=model, keys=listing)
 
     def audit_track_slots(self, characters, custom=18):
         if not isinstance(characters, list) or not 2 <= len(characters) <= MAX_CHARACTERS:
@@ -930,9 +934,9 @@ def create_server(service):
 
     @server.tool()
     def lint_keys(key_dir: str, keys: list[str] | None = None, model_path: str | None = None, target: str = "JKDF2",
-                  pops: bool = True) -> dict[str, Any]:
-        """Lint the KEYs in key_dir for JKDF2 or MOTS: header and track table as the engine loads them (tracks past JOINTS, out-of-order and late entries, repeated tracks) and, with pops, Euler flips, wide steps, form switches and speed spikes between entries. KEYs load the way the engine reads them, keeping tracks the strict loader refuses. model_path adds the binding audit, joints the KEY cannot drive and position jumps. Read audit.lint.status, totals and keys_flagged."""
-        return invoke(service.lint_keys, key_dir, keys, model_path, target, pops)
+                  pops: bool = True, loop_seam: bool | str = False) -> dict[str, Any]:
+        """Lint the KEYs in key_dir for JKDF2 or MOTS: header and track table as the engine loads them (tracks past JOINTS, out-of-order and late entries, repeated tracks) and, with pops, Euler flips, wide steps, form switches and speed spikes between entries. loop_seam (true, false, or 'auto') also checks looping wrap-seam discontinuities from FRAMES back to 0. KEYs load the way the engine reads them, keeping tracks the strict loader refuses. model_path adds the binding audit, joints the KEY cannot drive and position jumps. Read audit.lint.status, totals and keys_flagged."""
+        return invoke(service.lint_keys, key_dir, keys, model_path, target, pops, loop_seam)
 
     @server.tool()
     def audit_track_slots(characters: list[dict[str, Any]], custom: int | str | list[int] = 18) -> dict[str, Any]:
