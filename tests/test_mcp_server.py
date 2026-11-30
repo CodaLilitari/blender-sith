@@ -221,7 +221,7 @@ class ServiceTests(unittest.TestCase):
     def test_info_does_not_launch_runtime(self):
         info = self.service.info()
         self.assertEqual(info["transport"], "stdio")
-        self.assertEqual(len(info["tools"]), 14)
+        self.assertEqual(len(info["tools"]), 16)
         self.assertTrue(set(server.AUDIT_TOOLS) <= set(info["tools"]))
         self.assertIn("No game-runtime compatibility claim", info["limits"])
         self.assertTrue(any("human or a game test" in line for line in info["limits"]))
@@ -1061,6 +1061,83 @@ class AuditJobTests(unittest.TestCase):
         self.assertEqual(result["progress"]["keys_done"], 1)
         self.assertNotIn("audit", result)
 
+    def test_lint_keys_with_loop_seam_flags_wrap_discontinuity(self):
+        # lift.key moves node 1 from z=0 at frame 0 to z=0.004 at frame 2..10 -> wrap snap of 0.004 > 0.001.
+        no_seam, _ = self.assertPassed(self.service.lint_keys(str(self.keys), keys=["lift.key"]))
+        self.assertNotIn("loop_wrap_seam", no_seam["lint"]["issue_counts"])
+        with_seam, _ = self.assertPassed(self.service.lint_keys(str(self.keys), keys=["lift.key"], loop_seam=True))
+        self.assertEqual(with_seam["lint"]["issue_counts"].get("loop_wrap_seam"), 1)
+        with self.assertRaisesRegex(ValueError, "loop_seam"):
+            self.service.lint_keys(str(self.keys), pops=False, loop_seam=True)
+
+    def test_audit_mats_and_audit_editions_through_mcp_service(self):
+        import numpy as np
+        from sith.material.cmp import ColorMap
+        from sith.material.matWriter import MatCel, encodeMat, encodeSkyMat
+
+        cmp = ColorMap()
+        cmp.palette = [(i, i, i) for i in range(256)]
+        cmp.lightLevels = np.tile(np.arange(256, dtype=np.uint8), (64, 1))
+        # Make index 70 darken properly so only non-70 entries look fullbright.
+        cmp.lightLevels[:63, 70] = 50
+        mats_dir = self.read / "mats"
+        mats_dir.mkdir()
+        grey87 = np.full((16, 16, 4), (87 / 255, 87 / 255, 87 / 255, 1.0))
+        stone_ok = encodeMat([MatCel(16, 16, grey87)], "RGB565", maxMips=4, neutralGreys=True)
+        stone_pink = encodeMat([MatCel(16, 16, grey87)], "RGB565", maxMips=4, neutralGreys=False)
+        sky_bad = encodeMat([MatCel(16, 16, grey87)], "RGB565", maxMips=4)
+        sky_ok = encodeSkyMat([MatCel(16, 16, grey87)], "RGB565")
+        crash_5mip = encodeMat([MatCel(32, 32, np.full((32, 32, 4), 0.5))], "RGB565", maxMips=5)
+        (mats_dir / "stone_ok.mat").write_bytes(stone_ok)
+        (mats_dir / "stone_pink.mat").write_bytes(stone_pink)
+        (mats_dir / "sky_bad.mat").write_bytes(sky_bad)
+        (mats_dir / "sky_ok.mat").write_bytes(sky_ok)
+        (mats_dir / "crash_5mip.mat").write_bytes(crash_5mip)
+
+        # Loose clean MAT -> clear.
+        clean, _ = self.assertPassed(self.service.audit_mats(mat_paths=[str(mats_dir / "stone_ok.mat")]))
+        self.assertEqual(clean["materials"]["status"], "clear")
+
+        # Folder with pink grey, multi-mip sky, and 5-mip crash MAT -> incompatible.
+        res = self.service.audit_mats(mat_dir=str(mats_dir), sky_mats=["sky_bad.mat", "sky_ok.mat"])
+        audit, _ = self.assertPassed(res)
+        self.assertEqual(audit["materials"]["status"], "incompatible")
+        self.assertEqual(audit["materials"]["issue_counts"]["excess_mips"], 1)
+        self.assertEqual(audit["materials"]["issue_counts"]["rgb565_pink_grey"], 1)
+        self.assertEqual(audit["materials"]["issue_counts"]["sky_multiple_mips"], 1)
+
+        # Paired 8-bit and 16-bit GOB editions through audit_editions.
+        opaque_px = np.full((16, 16, 4), (70 / 255, 70 / 255, 70 / 255, 1.0))
+        colorkey_px = opaque_px.copy()
+        colorkey_px[0, 0, 3] = 0.0
+        wall8 = encodeMat([MatCel(16, 16, opaque_px)], "INDEXED", cmp)
+        wall16 = encodeMat([MatCel(16, 16, opaque_px)], "RGB565")
+        grate8 = encodeMat([MatCel(16, 16, colorkey_px)], "INDEXED", cmp)
+        gob8 = self.read / "ed8.gob"
+        gob16 = self.read / "ed16.gob"
+        gob16_bad = self.read / "ed16_bad.gob"
+        gob8.write_bytes(gob_bytes([("3do/boxes.3do", two_boxes().encode()), ("mat/wall.mat", wall8), ("mat/grate.mat", grate8)]))
+        gob16.write_bytes(gob_bytes([("3do/boxes.3do", two_boxes().encode()), ("mat/wall.mat", wall16), ("mat/grate.mat", grate8)]))
+        gob16_bad.write_bytes(gob_bytes([("3do/boxes.3do", (two_boxes() + "# diff\n").encode()), ("mat/wall.mat", wall16), ("mat/grate.mat", wall16)]))
+
+        ed_ok, _ = self.assertPassed(self.service.audit_editions(str(gob8), str(gob16)))
+        self.assertEqual(ed_ok["editions"]["status"], "clear")
+        self.assertEqual(ed_ok["editions"]["totals"]["opaque_16bit_mats"], 1)
+        self.assertEqual(ed_ok["editions"]["totals"]["shared_colorkey_mats"], 1)
+
+        ed_bad, _ = self.assertPassed(self.service.audit_editions(str(gob8), str(gob16_bad)))
+        self.assertEqual(ed_bad["editions"]["status"], "incompatible")
+        self.assertIn("non_mat_mismatch", ed_bad["editions"]["issue_counts"])
+        self.assertIn("color_key_lost_in_16bit", ed_bad["editions"]["issue_counts"])
+
+        # Parameter & allowlist checks refuse invalid inputs before any job exists.
+        with self.assertRaisesRegex(ValueError, "Give mat_paths"):
+            self.service.audit_mats()
+        outside_gob = self.root / "outside.gob"
+        outside_gob.write_bytes(gob8.read_bytes())
+        with self.assertRaisesRegex(ValueError, "outside configured read roots"):
+            self.service.audit_editions(str(outside_gob), str(gob16))
+
     def test_result_schema_status_and_full_report_are_required(self):
         from unittest.mock import patch
         good = {"schema": server.AUDIT_SCHEMA, "kind": "budget", "budget": {"status": "within_limits"}}
@@ -1106,7 +1183,7 @@ class AuditWorkerTests(unittest.TestCase):
                      if isinstance(node, ast.ImportFrom) and node.module}
         self.assertFalse(imported & {"bpy", "bmesh", "mathutils", "bpy_extras"}, imported)
         self.assertEqual(set(self.worker.AUDITS), {"budget", "segmentation", "articulation", "ground", "lint",
-                                                   "track_slots", "slot_ownership", "reseat"})
+                                                   "track_slots", "slot_ownership", "reseat", "materials", "editions"})
 
     def test_to_end_is_passed_only_when_asked_and_refused_by_an_older_addon(self):
         def current(key, step, toEnd=False):

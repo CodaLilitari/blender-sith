@@ -36,6 +36,7 @@ from sith.audit.segmentation import auditSegmentation, pieceColours
 from sith.audit.ground import auditCameraReading, auditFloorContact, CarriedMesh
 from sith.audit.articulation import auditArticulation, referencePose, seatOffsets
 from sith.audit.keylint import lintKeyHeader, scanKeyPops, keyPriorityReport, trackRegistry
+from sith.audit.materials import auditMatData, auditMats, auditEditions
 from sith.key.keyEuler import eulerTwin, nearestEuler, unwrapEuler
 from sith.key.keyReseat import checkReseat, reseatKey, reseatKeyFiles
 '''

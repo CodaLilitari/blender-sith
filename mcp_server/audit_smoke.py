@@ -163,7 +163,7 @@ async def check(config_path, evidence):
     async with Client(params) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
         missing = {"audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys",
-                   "audit_track_slots", "audit_slot_ownership", "reseat_keys"} - tools
+                   "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions"} - tools
         if missing:
             raise AssertionError(f"Missing audit tools: {sorted(missing)}")
         for label, tool, arguments, expected in cases:

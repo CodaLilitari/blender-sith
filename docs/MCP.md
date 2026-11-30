@@ -21,6 +21,8 @@ For general scene interaction, use this format-specific companion alongside the 
 | `lint_keys(key_dir, ...)` | KEY header and track table as the engine loads them, the header against the target's limits, and pops at and between entries. With `model_path`, also the binding audit. |
 | `audit_track_slots(characters, custom=18)` | Whether 2 to 8 characters' KEYs can share one pack: `slot_collision` and `slot_intrusion`. |
 | `audit_slot_ownership(reference_path, model_path, key_dir, ...)` | [Slot ownership](audits/slot-ownership.md): KEY tracks that move body geometry on a model which the same numbered track did not move on the 3DO the KEYs were made for. Reads a loose 3DO or one member of a GOB, and a PUP's KEY rows. |
+| `audit_mats(...)` | Retail MAT safety & visual craft audit on loose MATs, a MAT folder, or every MAT referenced by a loose/GOB-packed 3DO: `>4` mips, `>256x256`, sky 1-mip rule, opaque index-0, CMP fullbright leakage, RGB565 pink greys, muted-stone mip saturation outliers, and 8-bit CMP light-table hue collapse at `0.5`/`0.6`. |
+| `audit_editions(gob_8bit_path, gob_16bit_path, ...)` | Paired 8-bit and 16-bit GOB parity audit (up to 1 GiB each): identical entry sets, byte-identical non-MAT files, 8-bit MATs in 8-bit GOB, 16-bit opaque MATs in 16-bit GOB, and shared byte-identical 8-bit color-keyed MATs. |
 | `reseat_keys(model_path, key_dir, ...)` | Reseat the KEYs of a folder for one 3DO. Writes reseated copies of the KEYs that change, only inside the job directory. |
 
 The `addon` setting selects the source for parsing, conversion, regression, packaging and the audits. Packaging requires `sith/blender_manifest.toml` and a top-level `LICENSE` in that checkout. Use matching source for the binding API, the geometry-only import option and the audit modules: an add-on without them gives `process_failed` with a diagnostic.
@@ -76,6 +78,8 @@ Every parameter is checked before a job is created. A refused call returns a too
 | `lint_keys` | `key_dir`, `keys` (all), `model_path` (none), `target` (`"JKDF2"` or `"MOTS"`), `pops` (true), `loop_seam` (false; true or `"auto"`) |
 | `audit_track_slots` | `characters` (a list of `{name, model_path, key_dir, keys}`, `keys` optional), `custom` (18) |
 | `audit_slot_ownership` | `reference_path`, `model_path` (a `.3do`, or a `.gob` with `model_member`), `key_dir`, `keys` (see below), `pup_path` (none), `model_member` (none), `body_slots` (none), `body_nodes` (none) |
+| `audit_mats` | `mat_paths` (none), `mat_dir` (none), `model_path` (none; `.3do`, or `.gob` with `model_member`), `model_member` (none), `cmp_path` (none), `sky_mats` (none), `check_stone_saturation` (true) |
+| `audit_editions` | `gob_8bit_path` (`.gob` up to 1 GiB), `gob_16bit_path` (`.gob` up to 1 GiB), `cmp_path` (none) |
 | `reseat_keys` | `model_path`, `key_dir`, `keys` (all), `stand_key` (none), `stand_frame` (0), `rest_seats` (false), `waist_tuck` (0.0025), `waist_lift` (0), `check` (true) |
 
 - `audit_ground`: `floor: "engine"` is where physics holds a standing player, from the template's `move_size` and `thing_height` (stock `walkplayer`: 0.065 and 0). KEYs named in `crouch_keys` play on the crouch floor; there are none by default. `crouch_keys`, `move_size` and `thing_height` are refused with any other floor. `contacts` adds contact slip for those nodes. `travel` maps movement-controlled KEY names to their (x, y) direction, for example `"kywalkf.key": [0, 1]`. Every name in `crouch_keys` and `travel` must be among the selected KEYs.
@@ -105,6 +109,8 @@ A job's `status` is `passed`, `source_changed`, `invalid_report`, `process_faile
 | `lint` | `consistent`, `review`, `incompatible`, `no_tracks` |
 | `track_slots` | `consistent`, `incompatible` |
 | `slot_ownership` | `clear`, `review`, `conflict` |
+| `materials` | `clear`, `review`, `incompatible` |
+| `editions` | `clear`, `review`, `incompatible` |
 | `reseat` | `fail`, `review`, `reseated`, `unchanged` |
 
 A result has these fields:
@@ -240,7 +246,7 @@ Run `python -B -m unittest discover -s tests -p test_mcp_server.py -v` with `TEM
   --evidence /srv/blender-sith-smoke.json
 ```
 
-This checks that the catalog holds exactly the 14 tools, exercises inspection, `audit_budget` and conversion, independently verifies the produced blend hash, runs the regressions, builds an extension and verifies traversal rejection. It requires an authorized valid synthetic 3DO and creates new jobs. Its evidence file must be new and outside Git. Keep its absolute-path-bearing evidence local or sanitize it before publication.
+This checks that the catalog holds exactly the 16 tools, exercises inspection, `audit_budget` and conversion, independently verifies the produced blend hash, runs the regressions, builds an extension and verifies traversal rejection. It requires an authorized valid synthetic 3DO and creates new jobs. Its evidence file must be new and outside Git. Keep its absolute-path-bearing evidence local or sanitize it before publication.
 
 Exercise the paired-file audit separately with the same SDK environment and config:
 

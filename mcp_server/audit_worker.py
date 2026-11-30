@@ -579,9 +579,64 @@ def audit_reseat(request, progress):
     return inputs, {"reseat": report}, {"reseat": summary, "outputs": outputs}
 
 
+def audit_mats(request, progress):
+    """Audit loose MATs, a MAT folder, or every MAT referenced by a loose or GOB-packed 3DO."""
+    materials = native("audit.materials")
+    parameters = request["parameters"]
+    req_inputs = request["inputs"]
+    progress.update(stage="auditing MATs")
+    mat_dir = req_inputs.get("mat_dir")
+    model_path = None
+    model_member = None
+    if req_inputs.get("model_gob"):
+        model_path = req_inputs["model_gob"]
+        model_member = parameters.get("model_member")
+    elif req_inputs.get("model"):
+        model_path = req_inputs["model"]
+        if mat_dir is None:
+            empty = Path(request["result"]).with_name("empty_mats")
+            empty.mkdir(exist_ok=True)
+            mat_dir = str(empty)
+    report = materials.auditMats(
+        matPaths=req_inputs.get("mat_files") or (),
+        matDir=mat_dir if (model_path is not None or not req_inputs.get("mat_files")) else mat_dir,
+        modelPath=model_path,
+        modelMember=model_member,
+        palette=req_inputs.get("cmp"),
+        skyMats=parameters.get("sky_mats") or (),
+        checkStoneSaturation=parameters.get("check_stone_saturation", True),
+    )
+    summary = pick(report, ("status", "materials_checked", "missing_materials", "issue_counts", "findings_truncated"))
+    findings = report["findings"]
+    summary["findings"] = findings[:32]
+    summary["findings_truncated"] = bool(report["findings_truncated"] or len(findings) > 32)
+    flagged = [row for row in report["materials"] if row["status"] != "clear"]
+    cut(summary, "materials_flagged", flagged)
+    summary["materials_total"] = len(report["materials"])
+    inputs = {"materials_checked": report["materials_checked"], "missing_materials": len(report["missing_materials"]),
+              "model_member": model_member}
+    return inputs, {"materials": report}, {"materials": summary}
+
+
+def audit_editions(request, progress):
+    """Audit paired 8-bit and 16-bit GOB editions for exact asset parity and retail MAT rules."""
+    materials = native("audit.materials")
+    req_inputs = request["inputs"]
+    progress.update(stage="auditing GOB editions")
+    report = materials.auditEditions(req_inputs["gob_8bit"], req_inputs["gob_16bit"], cmpPath=req_inputs.get("cmp"))
+    summary = pick(report, ("status", "totals", "issue_counts", "findings_truncated"))
+    findings = report["findings"]
+    summary["findings"] = findings[:32]
+    summary["findings_truncated"] = bool(report["findings_truncated"] or len(findings) > 32)
+    inputs = {"gob_8bit": pick(report["gob_8bit"], ("size", "sha256")),
+              "gob_16bit": pick(report["gob_16bit"], ("size", "sha256"))}
+    return inputs, {"editions": report}, {"editions": summary}
+
+
 AUDITS = {"budget": audit_budget, "segmentation": audit_segmentation, "articulation": audit_articulation,
           "ground": audit_ground, "lint": audit_lint, "track_slots": audit_track_slots,
-          "slot_ownership": audit_slot_ownership, "reseat": audit_reseat}
+          "slot_ownership": audit_slot_ownership, "reseat": audit_reseat,
+          "materials": audit_mats, "editions": audit_editions}
 
 
 def run(request):

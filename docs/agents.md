@@ -192,7 +192,7 @@ its options and report fields.
 ## MCP tools
 
 The optional MCP companion runs each audit as a bounded job on copies of allowlisted files. Its
-14 tools:
+16 tools:
 
 | Tool | Use |
 | --- | --- |
@@ -208,6 +208,8 @@ The optional MCP companion runs each audit as a bounded job on copies of allowli
 | `lint_keys` | KEY header, track table and pops; the binding audit with `model_path`. |
 | `audit_track_slots` | Track slots shared by 2 to 8 characters in one pack. |
 | `audit_slot_ownership` | KEY tracks that move body geometry on a model which they did not move on the 3DO the KEYs were made for. A loose 3DO or one member of a GOB, with the role's PUP. |
+| `audit_mats` | Retail MAT safety & craft checks on loose MATs, a folder, or a loose/packed 3DO's referenced MATs (`<=4` mips, `<=256x256`, sky 1-mip, opaque index-0, fullbright, RGB565 pink greys, muted-stone mip saturation, CMP light-table hue collapse). |
+| `audit_editions` | Paired 8-bit and 16-bit GOB parity audit: identical entries, byte-identical non-MATs, 8-bit MATs vs 16-bit opaque MATs & shared 8-bit color-keyed MATs. |
 | `reseat_keys` | Reseated copies of the KEYs that change, inside the job. |
 
 A joint-gap sweep of a character cut at the stock stand KEY's seats:
