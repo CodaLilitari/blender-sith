@@ -133,6 +133,34 @@ class ClassicScalarAndWalkableTests(unittest.TestCase):
             self.assertEqual(ver, Model3doFileVersion.Version2_1)
             self.assertAlmostEqual(loaded.geosets[0].meshes[0].vertexColors[0].x, 0.6, places=6)
 
+    def test_loader_accepts_red_21_rgba_vertex_rows_and_reexports_strict_scalar(self):
+        red_21 = (
+            'SECTION: HEADER\n3DO 2.1\n'
+            'SECTION: MODELRESOURCE\nMATERIALS 1\n0: lc_ashlar.mat\n'
+            'SECTION: GEOMETRYDEF\nRADIUS 1.0\nINSERT OFFSET 0 0 0\nGEOSETS 1\nGEOSET 0\nMESHES 1\n'
+            'MESH 0\nNAME pil\nRADIUS 1.0\nGEOMETRYMODE 4\nLIGHTINGMODE 3\nTEXTUREMODE 1\n'
+            'VERTICES 3\n'
+            '0: 0.0 0.0 0.0 0.5 0.5 0.5 1\n'
+            '1: 1.0 0.0 0.0 0.62 0.62 0.62 1\n'
+            '2: 0.0 1.0 0.0 0.33 0.33 0.33 1\n'
+            'TEXTURE VERTICES 3\n0: 0 0\n1: 16 0\n2: 0 16\n'
+            'VERTEX NORMALS 3\n0: 0 0 1\n1: 0 0 1\n2: 0 0 1\n'
+            'FACES 1\n0: 0 0x0 4 3 1 0 3 0, 0 1, 1 2, 2\n'
+            'FACE NORMALS 1\n0: 0 0 1\n'
+            'SECTION: HIERARCHYDEF\nHIERARCHY NODES 1\n'
+            '0: 0x0 0x0 0 -1 -1 -1 0 0 0 0 0 0 0 0 0 0 pil\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'red_rgba21.3do'
+            out = Path(tmp) / 'classic_scalar21.3do'
+            src.write_text(red_21, encoding='utf-8')
+            loaded, ver = load3do(src)
+            self.assertEqual(ver, Model3doFileVersion.Version2_1)
+            self.assertAlmostEqual(loaded.geosets[0].meshes[0].vertexColors[1].x, 0.62, places=6)
+            save3do(loaded, out, Model3doFileVersion.Version2_1, 'strict', classicScalar21=True)
+            reloaded, _ = load3do(out)
+            self.assertAlmostEqual(reloaded.geosets[0].meshes[0].vertexColors[1].x, 0.62, places=6)
+
     def test_strict_classic_21_rejects_grim_and_colon_in_material_name(self):
         model = _make_platform_model()
         with tempfile.TemporaryDirectory() as tmp:
