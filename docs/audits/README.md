@@ -31,6 +31,9 @@ Related checks:
   `audit_model_key`. `lintKeyHeader` includes it when given a model. Without a model it runs the
   binding audit's checks that need none (`keyTargetFindings`): text format, numbers, the target's
   limits, unknown markers, and FRAMES and FPS.
+- **Hierarchy links.** `sith.audit.hierarchylinks.auditHierarchyLinks` compares each node's first
+  child, next sibling and child count with the parent column; the engine walks the links, editors read
+  the parents. See [companion models](../companion-models.md#checks).
 - **Engine-equivalent posing.** `sith.audit.pose` poses a model with KEYs the way
   `rdPuppet_BuildJointMatrices` does. Every audit that poses a model uses it. Its
   [module docstring](../../sith/audit/pose.py) gives the math and the engine rules.

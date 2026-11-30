@@ -93,6 +93,9 @@ model. The [audit index](audits/README.md) lists every status.
 | Floor contact and contact slip | `sith.audit.ground` | `auditFloorContact`, `thingFloorHeight`, `lowestPoints`, `keySequence`, `CarriedMesh` | 2, 7 | [ground](audits/ground.md) |
 | Camera reading | `sith.audit.ground` | `auditCameraReading`, `thirdPersonViewDirection` | 7 | [ground](audits/ground.md) |
 | Reseat pass and its check | `sith.key.keyReseat` | `reseatKeyFiles`, `reseatKey`, `checkReseat`, `checkReseatFiles`, `keySeats` | 7 | [reseat](audits/reseat.md) |
+| Hierarchy links against the parent column | `sith.audit.hierarchylinks` | `auditHierarchyLinks` or `python -m sith.audit.hierarchylinks` | 6, 8 | [companion models](companion-models.md#checks) |
+| More than 64 animated nodes: body and companion models | `sith.model.companionModel` | `splitCompanions`, `companionCog`, `companionTemplate`, `companionPup` | 6, 8 | [companion models](companion-models.md) |
+| Triangles stretched between bones: blend-node bands | `sith.model.stretchBands` | `stretchFaces`, `bandPolygon`, `fitRigid`, `restFrame`, `halfFrameDrift`, `allocateBands` | 3, 7 | [stretch bands](companion-models.md#stretch-bands) |
 
 In the Blender 3DO export dialog the export options are **Detail Levels**, **Fail Over Retail
 Limits**, **8-bit and 16-bit Editions**, **Dither Indexed Textures** and **Avoid Fullbright
