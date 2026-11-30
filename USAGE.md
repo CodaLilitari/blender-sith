@@ -109,7 +109,9 @@ export/
 | **MAT Directory** | Save MATs in this folder; default `mat` beside the 3DO. Accepts relative, absolute and blend-relative `//` folders. |
 | **Encoding** | Encode textures in the selected [format](#encodings). Defaults to RGBA32; selecting 2.1 or Grim initially selects Indexed. |
 | **ColorMap File** | Use this CMP palette for Indexed encoding and for the 8-bit edition; shown for Indexed and with **8-bit and 16-bit Editions**. Relative paths are beside the 3DO. |
-| **Generate Mipmaps** | When enabled, create smaller texture levels down to 1x1. On by default; hidden for Grim, which uses the base image only. |
+| **Generate Mipmaps** | On by default. Store up to four levels including the base, stopping when either dimension reaches one pixel. Hidden for Grim, which uses the base image only. |
+| **Max Mip Levels** | Maximum mip levels including the base (1 to 4; default `4` for JK/MotS retail safety, `1` for sky textures so distant skies never drop to a tiny mip). |
+| **Neutral RGB565 Greys** | On by default. Snap neutral grey RGB 565 green values to decode closest to 5-bit red and blue, preventing pink-tinted greys in RGB 565 and 16-bit editions. |
 | **Overwrite Existing MAT Files** | When enabled, replace existing MATs in the output folders. Off by default. |
 | **8-bit and 16-bit Editions** | When enabled, write every MAT twice with the same name: Indexed with the **ColorMap File** into the 8-bit folder and RGB 565 into the 16-bit folder. RGB 565 has no transparency: texels that are see-through in the 8-bit edition are opaque in the 16-bit edition, so a cut-out texture such as hair cards renders solid there. **Translucent** faces still blend in both. Replaces **MAT Directory** and **Encoding**. Off by default; hidden for Grim. |
 | **8-bit MAT Directory** | Folder for the Indexed edition; default `mat8` beside the 3DO. Shown with editions. |
@@ -308,7 +310,9 @@ Or use the **Material Specials** dropdown beside the slots to export the active 
 | **ColorMap File** | Use this CMP palette for Indexed encoding; shown for Indexed only. Relative paths are beside this MAT; `//` paths are relative to the blend file. |
 | **Dither** | When enabled, use an ordered 4x4 pattern of two palette colors where the CMP has no close color. Off by default; shown for Indexed only. A material's `sith_dither_mask_<cel>` image limits it. A pattern never adds a [fullbright](#fullbright-colors) color. |
 | **Avoid Fullbright Colours** | When enabled, use no [fullbright](#fullbright-colors) color, so the texture takes shadow everywhere. Needs a CMP with its light table. Off by default; shown for Indexed only. |
-| **Generate Mipmaps** | When enabled, create smaller texture levels down to 1x1. On by default; hidden for Grim, which stores only the base image. |
+| **Generate Mipmaps** | On by default. Store up to four levels including the base, stopping when either dimension reaches one pixel. Hidden for Grim, which stores only the base image. |
+| **Max Mip Levels** | Maximum mip levels including the base (1 to 4; default `4` for JK/MotS retail safety, `1` for sky textures). |
+| **Neutral RGB565 Greys** | On by default. Snap neutral grey RGB 565 green values to decode closest to 5-bit red and blue, preventing pink-tinted greys. |
 | **Overwrite Existing MAT** | When enabled, allow replacing the existing MAT, with save-dialog confirmation. Off by default. |
 
 #### Encodings

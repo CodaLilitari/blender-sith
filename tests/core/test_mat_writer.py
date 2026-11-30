@@ -7,7 +7,8 @@ import numpy as np
 
 from sith.material import mat
 from sith.material.cmp import ColorMap, CmpPaletteRGB
-from sith.material.matWriter import MatCel, encodeMat, kMatColorFormats
+from sith.material.matWriter import (MatCel, encodeMat, encodeSkyMat, kMatColorFormats,
+                                     kRetailMaxMips, kSkyMaxMips, neutralRgb565Green)
 
 
 def palette():
@@ -181,28 +182,84 @@ class MatWriterTests(unittest.TestCase):
         header, records, restored = decode(encodeMat(cels))
         self.assertEqual(header.texture_count, 2)
         self.assertEqual([record.cel_idx for record in records], [0, 1])
-        self.assertEqual([(cel.width, cel.height, len(cel.pixel_data_array)) for cel in restored], [(4, 2, 3), (1, 3, 2)])
+        self.assertEqual([(cel.width, cel.height, len(cel.pixel_data_array)) for cel in restored], [(4, 2, 2), (1, 3, 1)])
 
     def test_odd_rectangular_mips_include_every_source_pixel(self):
         pixels = np.ones((5, 3, 4))
         pixels[..., :3] = np.arange(5)[:, None, None] / 4
         levels = decode(encodeMat([MatCel(3, 5, pixels)]))[2][0].pixel_data_array
-        self.assertEqual([len(level) // 4 for level in levels], [15, 2, 1])
+        self.assertEqual([len(level) // 4 for level in levels], [15, 2])
         np.testing.assert_allclose(np.asarray(levels[1]).reshape((-1, 4))[:, 0], (0.2, 0.8))
-        self.assertAlmostEqual(levels[2][0], 128 / 255)
 
     def test_alpha_aware_mips_prevent_transparent_color_bleeding(self):
-        pixels = [(1, 0, 0, 1), (0, 0, 1, 0)]
-        level = decode(encodeMat([MatCel(2, 1, pixels)]))[2][0].pixel_data_array[1]
+        pixels = [(1, 0, 0, 1), (0, 0, 1, 0)] * 2
+        level = decode(encodeMat([MatCel(2, 2, pixels)]))[2][0].pixel_data_array[1]
         np.testing.assert_allclose(level, (1, 0, 0, 128 / 255))
 
-    def test_single_pixels_and_long_thin_chains_end_at_one_by_one(self):
-        for width, height in ((1, 1), (1, 16), (16, 1), (8, 4)):
-            with self.subTest(size=(width, height)):
-                cel = MatCel(width, height, np.ones((height, width, 4)))
-                levels = decode(encodeMat([cel]))[2][0].pixel_data_array
-                self.assertEqual(len(levels), max(width, height).bit_length())
-                self.assertEqual(len(levels[-1]), 4)
+    def test_mip_counts_and_payload_boundaries_match_retail_texture_slots(self):
+        # The renderer has four slots including the base and shifts both axes
+        # at each level. Each cel header follows the previous cel's exact payload.
+        sizes = [(256, 256, 4), (64, 16, 4), (4, 16, 3), (8, 2, 2),
+                 (1, 16, 1), (16, 1, 1), (1, 1, 1)]
+        cels = [MatCel(w, h, np.ones((h, w, 4))) for w, h, _ in sizes]
+        for encoding, info in kMatColorFormats.items():
+            modes = [(True, False), (False, False)]
+            if encoding == 'INDEXED':
+                modes.append((True, True))
+            for generate, grim in modes:
+                with self.subTest(encoding=encoding, generate=generate, grim=grim):
+                    data = encodeMat(cels, encoding, palette(), generateMipmaps=generate, grim=grim)
+                    offset = 76 + 40 * len(cels)
+                    for width, height, retail_levels in sizes:
+                        count = retail_levels if generate and not grim else 1
+                        self.assertEqual(struct.unpack_from('<6I', data, offset),
+                                         (width, height, 0, 0, 0, count))
+                        texels = sum((width >> level) * (height >> level) for level in range(count))
+                        offset += 24 + texels * (info.bpp // 8)
+                    self.assertEqual(offset, len(data))
+
+    def test_max_mips_and_sky_one_mip_preset(self):
+        cel = MatCel(256, 256, np.full((256, 256, 4), 0.5))
+        self.assertEqual(kRetailMaxMips, 4)
+        self.assertEqual(kSkyMaxMips, 1)
+        for cap, expected in ((1, 1), (2, 2), (3, 3), (4, 4)):
+            with self.subTest(maxMips=cap):
+                data = encodeMat([cel], 'RGB565', maxMips=cap)
+                self.assertEqual(len(decode(data)[2][0].pixel_data_array), expected)
+        sky = encodeSkyMat([cel], 'RGB565')
+        self.assertEqual(len(decode(sky)[2][0].pixel_data_array), 1)
+        self.assertEqual(sky, encodeMat([cel], 'RGB565', maxMips=1))
+        for bad in (0, -1, 33, True, False, 2.5, '4'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'maxMips'):
+                encodeMat([cel], 'RGB565', maxMips=bad)
+
+    def test_rgb565_neutral_greys_fixes_pink_tinted_rounding(self):
+        # Grey (87, 87, 87) rounds naively to r5=11 (90), g6=21 (85), b5=11 (90) — pink tint.
+        # With neutralGreys=True (default), green snaps to 22 (89) -> (90, 89, 90).
+        grey87 = MatCel(1, 1, [87 / 255, 87 / 255, 87 / 255, 1.0])
+        word_neutral, = struct.unpack('<H', encodeMat([grey87], 'RGB565', generateMipmaps=False)[140:])
+        word_naive, = struct.unpack('<H', encodeMat([grey87], 'RGB565', generateMipmaps=False,
+                                                    neutralGreys=False)[140:])
+        decode5 = lambda v: (v * 255 + 15) // 31
+        decode6 = lambda v: (v * 255 + 31) // 63
+        r_n, g_n, b_n = (word_neutral >> 11) & 31, (word_neutral >> 5) & 63, word_neutral & 31
+        r_raw, g_raw, b_raw = (word_naive >> 11) & 31, (word_naive >> 5) & 63, word_naive & 31
+        self.assertEqual((r_raw, g_raw, b_raw), (11, 21, 11))
+        self.assertEqual((decode5(r_raw), decode6(g_raw), decode5(b_raw)), (90, 85, 90))
+        self.assertEqual((r_n, g_n, b_n), (11, 22, 11))
+        self.assertEqual((decode5(r_n), decode6(g_n), decode5(b_n)), (90, 89, 90))
+        self.assertEqual(neutralRgb565Green(11), 22)
+
+        # Every 8-bit neutral grey 0..255 stays within 2/255 of unbiased with neutralGreys=True.
+        ramp = np.column_stack((np.arange(256) / 255, np.arange(256) / 255,
+                                np.arange(256) / 255, np.ones(256)))
+        words = np.frombuffer(encodeMat([MatCel(256, 1, ramp)], 'RGB565', generateMipmaps=False)[140:],
+                              dtype='<u2')
+        r5 = ((words >> 11) & 31).astype(np.int64)
+        g6 = ((words >> 5) & 63).astype(np.int64)
+        b5 = (words & 31).astype(np.int64)
+        np.testing.assert_array_equal(r5, b5)
+        self.assertLessEqual(int(np.max(np.abs((g6 * 255 + 31) // 63 - (r5 * 255 + 15) // 31))), 2)
 
     def test_hdr_clamps_and_input_arrays_remain_unchanged(self):
         pixels = np.array([-2, 0.5, 4, 1.5])

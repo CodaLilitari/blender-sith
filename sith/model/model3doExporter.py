@@ -36,7 +36,7 @@ kDefaultVertexColor = Vector4f(0.0, 0.0, 0.0, 1.0)
 kHNDefaultFlags     = 0
 kHNDefaultType      = 0
 
-def export3do(obj: bpy.types.Object, path: str, version: Model3doFileVersion, uvAbsolute: bool, exportVertexColors: bool, sync_mesh_list: bool, *, bakePivots=False, warnings=None, exportTextures=False, textureEncoding='RGBA32', texturePalette='', overwriteTextures=False, generateMipmaps=True, textureDirectory='mat', detailLevels=1, failOverBudget=False, textureDither=False, textureEditions=False, textureDirectory8bit='mat8', textureDirectory16bit='mat16', textureAvoidFullbright=False):
+def export3do(obj: bpy.types.Object, path: str, version: Model3doFileVersion, uvAbsolute: bool, exportVertexColors: bool, sync_mesh_list: bool, *, bakePivots=False, warnings=None, exportTextures=False, textureEncoding='RGBA32', texturePalette='', overwriteTextures=False, generateMipmaps=True, textureDirectory='mat', detailLevels=1, failOverBudget=False, textureDither=False, textureEditions=False, textureDirectory8bit='mat8', textureDirectory16bit='mat16', textureAvoidFullbright=False, textureMaxMips=4, textureNeutralGreys=True):
     """Build the resource from a Blender model, then write the requested version.
 
     ``detailLevels`` writes that many identical geosets, 1 to 4 (``setDetailLevels``).
@@ -99,7 +99,8 @@ def export3do(obj: bpy.types.Object, path: str, version: Model3doFileVersion, uv
         materials = [(_get_mat_name(slot.material), slot.material)
                      for node in model3do.meshHierarchy if node.meshIdx >= 0
                      for slot in node.obj.material_slots if slot.material is not None]
-        options = dict(overwrite=overwriteTextures, generateMipmaps=generateMipmaps, warnings=warnings)
+        options = dict(overwrite=overwriteTextures, generateMipmaps=generateMipmaps, warnings=warnings,
+                       maxMips=textureMaxMips, neutralGreys=textureNeutralGreys)
         if textureEditions:
             indexedFolder = _texture_folder(textureDirectory8bit, destination, 'mat8')
             colorFolder = _texture_folder(textureDirectory16bit, destination, 'mat16')

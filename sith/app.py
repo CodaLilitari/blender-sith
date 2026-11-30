@@ -262,7 +262,15 @@ class ExportMat(bpy.types.Operator, ExportHelper):
     )
     generate_mipmaps: bpy.props.BoolProperty(
         name='Generate Mipmaps', default=True,
-        description='Generate a complete alpha-aware mip chain down to 1x1 for standard MAT output',
+        description='Generate up to four levels including the base, stopping when either dimension reaches one pixel',
+    )
+    max_mips: bpy.props.IntProperty(
+        name='Max Mip Levels', default=4, min=1, max=4,
+        description='Maximum mip levels including the base: 4 for JK/MotS retail safety, 1 for sky textures so distant skies never drop to a tiny mip',
+    )
+    neutral_greys: bpy.props.BoolProperty(
+        name='Neutral RGB565 Greys', default=True,
+        description='Keep neutral greys unbiased in RGB 565 by choosing the 6-bit green value decoding closest to 5-bit red and blue',
     )
     overwrite_existing: bpy.props.BoolProperty(
         name='Overwrite Existing MAT', default=False, update=_on_mat_overwrite_update,
@@ -289,8 +297,12 @@ class ExportMat(bpy.types.Operator, ExportHelper):
             layout.prop(self, 'cmp_file')
             layout.prop(self, 'dither')
             layout.prop(self, 'avoid_fullbright')
+        if self.encoding == 'RGB565' and self.target != 'GRIM':
+            layout.prop(self, 'neutral_greys')
         if self.target != 'GRIM':
             layout.prop(self, 'generate_mipmaps')
+            if self.generate_mipmaps:
+                layout.prop(self, 'max_mips')
         layout.prop(self, 'overwrite_existing')
 
     def invoke(self, context, event):
@@ -324,7 +336,9 @@ class ExportMat(bpy.types.Operator, ExportHelper):
                                 overwrite=self.overwrite_existing, generateMipmaps=self.generate_mipmaps,
                                 grim=self.target == 'GRIM', warnings=warnings,
                                 dither=getattr(self, 'dither', False) and self.encoding == 'INDEXED',
-                                avoidFullbright=getattr(self, 'avoid_fullbright', False) and self.encoding == 'INDEXED')
+                                avoidFullbright=getattr(self, 'avoid_fullbright', False) and self.encoding == 'INDEXED',
+                                maxMips=getattr(self, 'max_mips', 4),
+                                neutralGreys=getattr(self, 'neutral_greys', True))
         except (ImportError, OSError, ReferenceError, RuntimeError, ValueError) as error:
             self.report({'ERROR'}, f'Cannot export MAT: {error}')
             return {'CANCELLED'}
@@ -670,7 +684,15 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
     )
     texture_mipmaps: bpy.props.BoolProperty(
         name='Generate Mipmaps', default=True,
-        description='Generate a complete smaller-image chain down to 1x1, with alpha-aware area filtering',
+        description='Generate up to four levels including the base, stopping when either dimension reaches one pixel',
+    )
+    texture_max_mips: bpy.props.IntProperty(
+        name='Max Mip Levels', default=4, min=1, max=4,
+        description='Maximum mip levels including the base: 4 for JK/MotS retail safety, 1 for sky textures',
+    )
+    texture_neutral_greys: bpy.props.BoolProperty(
+        name='Neutral RGB565 Greys', default=True,
+        description='Keep neutral greys unbiased in RGB 565 output and 16-bit editions',
     )
     overwrite_textures: bpy.props.BoolProperty(
         name='Overwrite Existing MAT Files', default=False,
@@ -727,8 +749,12 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
                 textures.prop(self, 'texture_cmp_file')
                 textures.prop(self, 'texture_dither')
                 textures.prop(self, 'texture_avoid_fullbright')
+            if not grim and (editions or self.texture_encoding == 'RGB565'):
+                textures.prop(self, 'texture_neutral_greys')
             if not grim:
                 textures.prop(self, 'texture_mipmaps')
+                if self.texture_mipmaps:
+                    textures.prop(self, 'texture_max_mips')
             textures.prop(self, 'overwrite_textures')
 
     def invoke(self, context, event):
@@ -774,7 +800,9 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
                       textureDither=dither, textureEditions=editions,
                       textureDirectory8bit=getattr(self, 'texture_directory_8bit', 'mat8'),
                       textureDirectory16bit=getattr(self, 'texture_directory_16bit', 'mat16'),
-                      textureAvoidFullbright=avoidFullbright)
+                      textureAvoidFullbright=avoidFullbright,
+                      textureMaxMips=getattr(self, 'texture_max_mips', 4),
+                      textureNeutralGreys=getattr(self, 'texture_neutral_greys', True))
         except (AssertionError, ImportError, ValueError, OSError, RuntimeError) as e:
             print(f"\nAn exception was encountered while exporting object '{self.obj.name}' to 3DO format!\nError: {e}")
             self.report({'ERROR'}, f'Error: {e}')
