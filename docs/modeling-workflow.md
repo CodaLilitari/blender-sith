@@ -96,6 +96,9 @@ model. The [audit index](audits/README.md) lists every status.
 | Hierarchy links against the parent column | `sith.audit.hierarchylinks` | `auditHierarchyLinks` or `python -m sith.audit.hierarchylinks` | 6, 8 | [companion models](companion-models.md#checks) |
 | More than 64 animated nodes: body and companion models | `sith.model.companionModel` | `splitCompanions`, `companionCog`, `companionTemplate`, `companionPup` | 6, 8 | [companion models](companion-models.md) |
 | Triangles stretched between bones: blend-node bands | `sith.model.stretchBands` | `stretchFaces`, `bandPolygon`, `fitRigid`, `restFrame`, `halfFrameDrift`, `allocateBands` | 3, 7 | [stretch bands](companion-models.md#stretch-bands) |
+| Softly weighted triangles; KEY frames clear of pitch +-90 | `sith.model.stretchBands` | `weightShares`, `weightBandPolygon`, `eulerSafeRotation`, `cubeTurns` | 3, 7 | [weighted sources](companion-models.md#weighted-sources) |
+| Parts past 512 vertices or faces per mesh | `sith.model.meshLimits` | `chunkTriangles`, `kMaxMeshVertices`, `kMaxMeshFaces` | 3, 6 | [mesh limits](companion-models.md#mesh-limits) |
+| Unity (Mecanim) clips as tracks | `sith.key.unityClip` | `ClipCurves`, `bindingLayout`, `pathHash`, `sampleTransformChannels` | 2, 7 | [Unity clips](unity-clips.md) |
 
 In the Blender 3DO export dialog the export options are **Detail Levels**, **Fail Over Retail
 Limits**, **8-bit and 16-bit Editions**, **Dither Indexed Textures** and **Avoid Fullbright
