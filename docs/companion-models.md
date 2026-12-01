@@ -150,6 +150,33 @@ for face, A, B in found['two']:
 Write the nodes and tracks with the usual `Model3do`, `Mesh3doNode`, `Key` and `KeyNode` objects; `pyrFromMatrix`
 gives the (pitch, yaw, roll) of a fitted rotation in the KEY's convention.
 
+### Weighted sources
+
+A soft-skinned source moves a triangle between two bones even when all three corners share their dominant bone:
+the corners carry fractions of both. Ride every triangle on its dominant bone first and measure each corner against
+the source over every frame; band the ones that leave it by more than your tolerance, together with the stretch
+triangles.
+
+- **Share:** `weightShares(weights, A, B)` gives each corner's share of bone A against bone B. A and B are the
+  triangle's two strongest bones.
+- **Bands by share:** `weightBandPolygon(shares, lo, hi)` cuts the part of the triangle whose interpolated share
+  lies in `[lo, hi]`. With shares of 0 and 1 it is `bandPolygon`.
+- **Fit and allocate** as above. Give `allocateBands` a `maxBands`: a pair whose error does not fall with more bands
+  (a sliding piston, say) otherwise takes the whole budget.
+
+### Rest frames for clean Euler tracks
+
+`eulerSafeRotation(relative)` picks a node's rest rotation among the 24 axis turns of `restFrame`'s choice: the one
+with the smallest largest |pitch| over every frame. A part that spins about one axis then spins in yaw or roll. The
+engine interpolates yaw and roll linearly through any angle, while pitch folds at +-90 degrees. Choose frames
+parents first: a child's track is relative to its parent's frame.
+
+### Mesh limits
+
+`rdModel3_Load` refuses a mesh past 512 vertices or 512 faces. `chunkTriangles` (`sith.model.meshLimits`) splits a
+part along its main axis. The extra chunks ride on overflow nodes, children of the part's node with the same frame
+and an identity track.
+
 ## Checks
 
 | Check | Call |
@@ -177,3 +204,19 @@ Kyle in JK1MP `m2.jkl` in both editions: they rolled in, deployed, fired, undepl
 when he came back and exploded when killed. A trace every half second found the companion at 0.000000 JKU from
 the body with identical look vectors in all 268 samples, across all seven states. Retail JK.EXE and gameplay
 acceptance were not part of these tests. The case is in the JK/MotS model workflow research.
+
+## Worked example: the SWGOH Droideka
+
+Galaxy of Heroes' `char_droideka_pre` is soft-skinned: 41 bones, 309 soft vertices, 6,386 triangles. Its clips come
+out of the bundle through `sith.key.unityClip` (see [Unity clips](unity-clips.md)).
+
+- **Ownership:** 188 triangles span two bones, and 310 more left the source by up to 0.020 JKU on their dominant
+  bones. Both kinds were banded by weight share.
+- **Nodes:** 60 blend nodes, 4 overflow nodes for parts past 512 faces, and the 41 bones, 106 nodes in all. The body
+  holds 64 and a companion 58.
+- **Accuracy:** the worst corner was 0.0105 JKU from the source over 297 frames of seven actions, 0.0031 in idle. The
+  largest KEY pitch was 53.2 degrees.
+
+As an NPC (the FoC Droideka's COG with the new names and gun offsets, models raised to 0.075 for size 0.07), two of
+them went through the whole cycle against Kyle in both editions in OpenJKDF2. The companion stayed at 0.000000 JKU
+from the body in all 268 traced samples. Retail JK.EXE was not run.

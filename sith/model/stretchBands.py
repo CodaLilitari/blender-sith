@@ -33,7 +33,7 @@ FoC Droideka's deploy (Red, 2026-11-30), covers such triangles with *blend nodes
 All functions take and return numpy arrays and do not change their inputs.
 """
 import math
-from typing import Callable, Dict, Hashable, Iterable, List, Sequence, Tuple
+from typing import Callable, Dict, Hashable, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -41,7 +41,7 @@ from ..audit.pose import rotationMatrix
 
 __all__ = ['stretchFaces', 'bandLimits', 'bandPolygon', 'bandStretch', 'telescopeReach', 'triangleGrid',
            'groupCells', 'fitRigid', 'meanRotation', 'restFrame', 'pyrFromMatrix', 'matrixFromPyr',
-           'halfFrameDrift', 'allocateBands']
+           'halfFrameDrift', 'allocateBands', 'weightShares', 'weightBandPolygon', 'cubeTurns', 'eulerSafeRotation']
 
 
 def stretchFaces(faces, vertexBone) -> Dict[str, list]:
@@ -263,3 +263,77 @@ def allocateBands(worst: Callable[[Hashable, int], float], groups: Iterable[Hash
             continue
         bands[g] += 1
         used += extra
+
+
+def weightShares(weights, boneA: int, boneB: int) -> np.ndarray:
+    """Each corner's share of bone ``boneA`` against ``boneB``: ``w[A] / (w[A] + w[B])``. ``weights`` is (corners, bones).
+
+    For a weighted (soft-skinned) source a triangle can stretch between two bones without any corner owned outright
+    by either: its corners carry fractions. The share plays the part of ``bandPolygon``'s ``l``: a hard-skinned corner
+    on A has share 1, one on B share 0. Found on the SWGOH Droideka (Red, 2026-11-30): 310 triangles whose corners all
+    had the same dominant bone still left the source by up to 0.02 JKU when ridden rigidly, through their soft weights.
+    """
+    w = np.asarray(weights, float)
+    return w[:, boneA] / np.maximum(w[:, boneA] + w[:, boneB], 1e-12)
+
+
+def weightBandPolygon(shares, lo: float, hi: float) -> Optional[np.ndarray]:
+    """Barycentric corners (rows) of the part of a triangle where ``lo <= l <= hi``, with ``l`` linear over the triangle
+    and ``shares`` its value at the three corners (``weightShares``). ``None`` when the part is empty or degenerate.
+    With shares of 0 and 1 this is the band ``bandPolygon`` cuts."""
+    shares = np.asarray(shares, float)
+    poly = [np.eye(3)[i] for i in range(3)]
+    for sign, bound in ((1.0, lo), (-1.0, hi)):
+        clipped = []
+        for i in range(len(poly)):
+            p, q = poly[i], poly[(i + 1) % len(poly)]
+            fp, fq = sign * (p @ shares - bound), sign * (q @ shares - bound)
+            if fp >= -1e-12:
+                clipped.append(p)
+            if (fp >= -1e-12) != (fq >= -1e-12):
+                clipped.append(p + fp / (fp - fq) * (q - p))
+        poly = clipped
+        if len(poly) < 3:
+            return None
+    kept = [poly[0]]
+    for q in poly[1:]:
+        if np.abs(q - kept[-1]).max() > 1e-9:
+            kept.append(q)
+    if len(kept) > 1 and np.abs(kept[0] - kept[-1]).max() <= 1e-9:
+        kept.pop()
+    return np.array(kept) if len(kept) >= 3 else None
+
+
+def cubeTurns() -> List[np.ndarray]:
+    """The 24 proper rotations that map the axes onto the axes."""
+    turns = []
+    for perm in ([0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]):
+        for signs in ((1, 1, 1), (1, 1, -1), (1, -1, 1), (1, -1, -1), (-1, 1, 1), (-1, 1, -1), (-1, -1, 1), (-1, -1, -1)):
+            Q = np.zeros((3, 3))
+            Q[np.arange(3), perm] = signs
+            if np.linalg.det(Q) > 0:
+                turns.append(Q)
+    return turns
+
+
+def eulerSafeRotation(relative) -> Tuple[np.ndarray, float]:
+    """A node's rest rotation that keeps its KEY pitch away from +-90 degrees, and that pitch.
+
+    ``relative`` (T, 3, 3) is the node's rotation relative to its parent at every frame. Candidates are the inverse
+    of the mean rotation (``restFrame``'s choice, which centres the angles on zero) followed by each of the 24 axis
+    turns; the one with the smallest largest |pitch| wins, then the smallest mean |angle|. A part that spins about one
+    axis (a rolling body) then spins in yaw or roll, which the engine's linear interpolation of pitch, yaw and roll
+    follows, instead of in pitch, which folds at +-90 degrees. On the SWGOH Droideka (106 nodes, 297 frames) the largest
+    pitch came out at 53.2 degrees.
+    """
+    relative = np.asarray(relative, float)
+    base = meanRotation(relative).T
+    best = None
+    for Q in cubeTurns():
+        rotation = base @ Q
+        pyr = pyrFromMatrix(relative @ rotation)
+        unwrapped = np.degrees(np.unwrap(np.radians(pyr), axis=0))
+        score = (float(np.abs(pyr[:, 0]).max()), float(np.abs(unwrapped).mean()))
+        if best is None or score < best[0]:
+            best = (score, rotation)
+    return best[1], best[0][0]
