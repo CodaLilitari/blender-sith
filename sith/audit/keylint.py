@@ -31,22 +31,31 @@ Engine rules reproduced here (OpenJKDF2's reconstruction of retail JK.EXE 1.01):
 
 The pop scan samples tracks with ``sith.audit.pose``. It judges motion in rotation space: two
 Euler triples for one rotation look the same in a still pose but can play differently.
+
+Run python -m sith.audit.keylint --help for the asset-level command.
 """
 
+import argparse
+from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass
+import json
 import math
+from pathlib import Path
+import sys
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from ..key.keyEuler import eulerTwin, nearestEuler, unwrapEuler
+from ..key.keyLoader import loadKey
 from ..key.modelBinding import DETAIL_LIMIT, auditModelKey, keyTargetFindings
 from ..model.model3do import Mesh3doNodeType
 from .pose import PoseLayer, keyTrack, nodeTypeValue, poseModel, restPose
+from .slotownership import _receipt, _target_model
 
 __all__ = [
     'RECOMMENDED_JOINTS', 'PopLimits', 'Character', 'rotationAngle', 'lintKeyHeader',
-    'scanKeyPops', 'keyPriorityReport', 'trackRegistry',
+    'scanKeyPops', 'keyPriorityReport', 'trackRegistry', 'lintKeyFiles', 'main',
 ]
 
 # rdPuppet tracks address at most RDPUPPET_MAX_NODES (64) model nodes (engine_config.h), and each
@@ -774,3 +783,164 @@ def trackRegistry(characters, *, custom=18) -> dict:
     found.finish(report)
     report['status'] = _status(found.severity, False)
     return report
+
+
+# --- asset-level command -------------------------------------------------------------------
+
+def _expand_key_paths(paths: Sequence[Path]) -> List[Path]:
+    """Collect regular KEY files from explicit file and directory arguments."""
+    collected: List[Path] = []
+    seen = set()
+    for raw in paths:
+        path = Path(raw)
+        if not path.exists():
+            raise ValueError(f'Missing KEY path: {path}')
+        if path.is_dir():
+            entries = sorted(
+                (entry for entry in path.iterdir()
+                 if entry.is_file() and entry.suffix.casefold() == '.key'),
+                key=lambda entry: (entry.name.casefold(), entry.name),
+            )
+            for entry in entries:
+                resolved = entry.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    collected.append(entry)
+        elif path.is_file():
+            resolved = path.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                collected.append(path)
+        else:
+            raise ValueError(f'Expected a regular file or directory: {path}')
+    if not collected:
+        raise ValueError('Supply at least one .key file or a directory containing .key files')
+    return collected
+
+
+def lintKeyFiles(paths: Sequence[Path], model: Optional[Path] = None, *,
+                 modelMember: Optional[str] = None, target: str = 'JKDF2',
+                 pops: bool = True) -> dict:
+    """Lint one or more KEY files or directories and return structured JSON-ready data."""
+    if target not in _TARGETS:
+        raise ValueError('Choose JKDF2 or MOTS for the KEY lint')
+    if model is None and modelMember is not None:
+        raise ValueError('Use --model-member with --model')
+    files = _expand_key_paths(paths)
+    model_obj, model_receipt = (_target_model(Path(model), modelMember)
+                                if model is not None else (None, None))
+    order = {'unreadable': 3, 'incompatible': 2, 'review': 1, 'consistent': 0, 'no_tracks': 0}
+    rows = []
+    counts: Dict[str, int] = {}
+    joints_64 = 0
+    for path in files:
+        receipt = _receipt(path)
+        try:
+            key = loadKey(path, strictTracks=False)
+        except (OSError, ValueError, AssertionError, EOFError) as exc:
+            detail = f'{type(exc).__name__}: {exc}'[:256]
+            counts['unreadable_key'] = counts.get('unreadable_key', 0) + 1
+            rows.append({
+                'key': path.name,
+                **receipt,
+                'status': 'unreadable',
+                'error': detail,
+                'issue_counts': {'unreadable_key': 1},
+                'header': None,
+                'pops': None,
+            })
+            continue
+        header = lintKeyHeader(key, model_obj, target=target)
+        if any(r.get('code') == 'joints_64' for r in header.get('recommendations', ())):
+            joints_64 += 1
+        pop_report = None
+        if pops:
+            try:
+                pop_report = scanKeyPops(key, model_obj)
+            except ValueError as exc:
+                pop_report = {'status': 'not_scanned', 'reason': str(exc)[:256],
+                              'issue_counts': {}, 'findings': []}
+        statuses = [header['status']]
+        if pop_report is not None and pop_report['status'] != 'not_scanned':
+            statuses.append(pop_report['status'])
+        status = max(statuses, key=lambda value: order.get(value, 1))
+        if status == 'no_tracks' and any(s == 'consistent' for s in statuses):
+            status = 'consistent'
+        if pop_report is not None and pop_report['status'] == 'not_scanned' and order.get(status, 1) < 1:
+            status = 'review'
+        key_counts = dict(header['issue_counts'])
+        for sub in (header.get('binding'), pop_report):
+            for code, total in ((sub or {}).get('issue_counts') or {}).items():
+                key_counts[code] = key_counts.get(code, 0) + total
+        if pop_report is not None and pop_report['status'] == 'not_scanned':
+            key_counts['pops_not_scanned'] = key_counts.get('pops_not_scanned', 0) + 1
+        for code, total in key_counts.items():
+            counts[code] = counts.get(code, 0) + total
+        rows.append({
+            'key': path.name,
+            **receipt,
+            'status': status,
+            'issue_counts': key_counts,
+            'header': header,
+            'pops': pop_report,
+        })
+    statuses = [row['status'] for row in rows]
+    overall = ('incompatible' if any(s in ('incompatible', 'unreadable') for s in statuses) else
+               'review' if 'review' in statuses else
+               'no_tracks' if statuses and all(s == 'no_tracks' for s in statuses) else
+               'consistent')
+    return {
+        'status': overall,
+        'target': target,
+        'pops': bool(pops),
+        'keys_checked': len(rows),
+        'totals': {
+            'keys': len(rows),
+            **{kind: statuses.count(kind)
+               for kind in ('consistent', 'review', 'incompatible', 'no_tracks', 'unreadable')},
+        },
+        'issue_counts': counts,
+        'recommendations': {'joints_64': joints_64},
+        'model': model_receipt,
+        'keys': rows,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('paths', nargs='+', type=Path, metavar='PATH',
+                        help='KEY file or directory of .key files to lint')
+    parser.add_argument('--model', type=Path,
+                        help='optional 3DO or JK/MotS GOB to check binding and position jumps')
+    parser.add_argument('--model-member',
+                        help='complete internal 3DO path when --model is a GOB')
+    parser.add_argument('--target', choices=_TARGETS, default='JKDF2',
+                        help='engine target limits (default: JKDF2)')
+    parser.add_argument('--no-pops', dest='pops', action='store_false',
+                        help='run header and binding checks only, skipping scanKeyPops')
+    parser.add_argument('--strict', action='store_true',
+                        help='also return non-zero when status is review or no_tracks')
+    parser.add_argument('--output', type=Path, help='write JSON here instead of stdout')
+    args = parser.parse_args(argv)
+    try:
+        # Some native readers report import warnings on stdout; keep the JSON channel clean.
+        with redirect_stdout(sys.stderr):
+            report = lintKeyFiles(args.paths, args.model, modelMember=args.model_member,
+                                  target=args.target, pops=args.pops)
+        result = json.dumps(report, indent=2) + '\n'
+        if args.output:
+            if args.output.exists():
+                raise ValueError(f'Choose a new output file: {args.output}')
+            with args.output.open('x', encoding='utf-8') as f:
+                f.write(result)
+        else:
+            sys.stdout.write(result)
+    except (OSError, ValueError, AssertionError, EOFError) as exc:
+        parser.error(str(exc))
+    if args.strict:
+        return int(report['status'] != 'consistent')
+    return int(report['status'] == 'incompatible')
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

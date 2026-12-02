@@ -121,8 +121,8 @@ another count. A recommendation never changes `status`.
 With a model, `binding` holds `sith.key.modelBinding.auditModelKey(model, key, target)`.
 `status` is the worse of the two reports. The binding audit reports the same out-of-order tracks
 as `invalid_track_timing`; `entry_order` adds the entry and the frames. A KEY with `JOINTS 64`
-on a model with fewer nodes gets the binding audit's `declared_joint_count_differs`, which is
-expected.
+on a non-empty model with fewer nodes stays `consistent` unless one of its tracks addresses a
+missing slot; other unequal joint counts report `declared_joint_count_differs`.
 
 ### `scanKeyPops(key, model=None, *, limits=PopLimits(), nodes=None, baseLayers=(), lowPri=1, highPri=None)`
 

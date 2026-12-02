@@ -1,13 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """KEY lint on synthetic models and KEYs (no Blender, no game data)."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
 import numpy as np
 
-from sith.audit.keylint import (Character, PopLimits, keyPriorityReport, lintKeyHeader,
-                                rotationAngle, scanKeyPops, trackRegistry)
+from fixtures import TV
+from sith.audit.keylint import (Character, PopLimits, keyPriorityReport, lintKeyFiles, lintKeyHeader,
+                                main as keylintMain, rotationAngle, scanKeyPops, trackRegistry)
 from sith.audit.pose import PoseLayer, rotationMatrix
 from sith.key.key import Key, Keyframe, KeyframeFlag, KeyMarker, KeyMarkerType, KeyNode
 from sith.key.keyEuler import eulerTwin, nearestEuler, unwrapEuler
@@ -15,6 +21,7 @@ from sith.key.keyLoader import loadKey
 from sith.key.keyWriter import saveKey
 from sith.key.modelBinding import auditModelKey, keyTargetFindings
 from sith.model.model3do import Mesh3do, Mesh3doNode, Mesh3doNodeType, Model3do, Model3doGeoSet
+from sith.model.model3doLoader import load3do
 from sith.types import Vector3f
 
 T = Mesh3doNodeType
@@ -117,14 +124,36 @@ class HeaderTests(unittest.TestCase):
         report = lintKeyHeader(k, m)
         self.assertEqual((report['status'], report['findings']), ('consistent', []))
         self.assertEqual(report['binding']['status'], 'consistent')
-        # The recommendation is advice, not a finding.
+        # Following the JOINTS 64 recommendation stays consistent on a model with fewer nodes.
         self.assertEqual([r['code'] for r in report['recommendations']], ['joints_64'])
         k.numJoints = 64
         report = lintKeyHeader(k, m)
         self.assertEqual((report['findings'], report['recommendations']), ([], []))
-        # The binding audit still notes JOINTS 64 against 3 nodes; keylint keeps its own counts apart.
+        self.assertEqual((report['binding']['status'], report['binding']['issue_counts']), ('consistent', {}))
+        self.assertEqual((report['issue_counts'], report['status']), ({}, 'consistent'))
+        # Non-64 joint-count mismatches still trigger declared_joint_count_differs and review.
+        k.numJoints = 20
+        report = lintKeyHeader(k, m)
         self.assertEqual(report['binding']['issue_counts'], {'declared_joint_count_differs': 1})
         self.assertEqual((report['issue_counts'], report['status']), ({}, 'review'))
+
+    def test_kyle_18_node_model_accepts_both_18_and_recommended_64_joints(self):
+        kyle = model([('n%d' % i, T.Torso, i - 1, (0, 0, 0.05), True) for i in range(18)], 'ky.3do')
+        clip = key({i: [entry(0)] for i in range(18)}, joints=18, name='rp_sit.key')
+        at_18 = lintKeyHeader(clip, kyle)
+        self.assertEqual((at_18['status'], at_18['binding']['status']), ('consistent', 'consistent'))
+        self.assertEqual([r['code'] for r in at_18['recommendations']], ['joints_64'])
+        clip.numJoints = 64
+        at_64 = lintKeyHeader(clip, kyle)
+        self.assertEqual((at_64['status'], at_64['binding']['status']), ('consistent', 'consistent'))
+        self.assertEqual((at_64['recommendations'], at_64['binding']['issue_counts']), ([], {}))
+        # A track past the 18-node model is still caught as missing_model_slot even with JOINTS 64.
+        extra = KeyNode()
+        extra.idx, extra.meshName, extra.keyframes = 18, 'n18', [entry(0)]
+        clip.nodes.append(extra)
+        bad = lintKeyHeader(clip, kyle)
+        self.assertEqual(bad['status'], 'incompatible')
+        self.assertEqual(bad['binding']['issue_counts'], {'missing_model_slot': 1})
 
     def test_track_past_joints_and_duplicates(self):
         k = key([(1, [entry(0, (5, 0, 0))]), (1, [entry(0, (7, 0, 0))]), (3, [entry(0)]),
@@ -166,6 +195,10 @@ class HeaderTests(unittest.TestCase):
         k.nodes[0].meshName = 'not_root'
         report = lintKeyHeader(k, m)
         self.assertEqual(report['findings'], [])
+        self.assertEqual(report['binding']['issue_counts'], {'joint_name_differs': 1})
+        self.assertEqual(report['status'], 'review')
+        k.numJoints = 20
+        report = lintKeyHeader(k, m)
         self.assertEqual(report['binding']['issue_counts'], {'declared_joint_count_differs': 1,
                                                              'joint_name_differs': 1})
         self.assertEqual(report['status'], 'review')
@@ -468,6 +501,99 @@ class RegistryTests(unittest.TestCase):
             trackRegistry([twice])
         with self.assertRaises(ValueError):
             trackRegistry([self.a], custom='kyle')
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.model_path = TV / 'model' / 'triangle.3do'
+        self.model_obj, _ = load3do(self.model_path)
+        self.keys_dir = self.root / 'keys'
+        self.keys_dir.mkdir()
+
+    def write_key(self, filename, tracks, *, joints=2, frames=10):
+        k = key(tracks, joints=joints, frames=frames, name=filename)
+        for track in k.nodes:
+            if 0 <= track.idx < len(self.model_obj.meshHierarchy):
+                track.meshName = self.model_obj.meshHierarchy[track.idx].name
+        out = self.keys_dir / filename
+        saveKey(k, out, 'synthetic')
+        return out
+
+    def run_cli(self, argv):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                code = keylintMain(argv)
+            except SystemExit as exc:
+                code = int(exc.code) if exc.code is not None else 0
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_module_cli_help_and_clean_directory_json(self):
+        repo = Path(__file__).resolve().parents[2]
+        help_run = subprocess.run([sys.executable, '-B', '-m', 'sith.audit.keylint', '--help'],
+                                  cwd=repo, capture_output=True, text=True, timeout=15)
+        self.assertEqual(help_run.returncode, 0, help_run.stderr)
+        self.assertIn('--model', help_run.stdout)
+        self.assertIn('--output', help_run.stdout)
+
+        self.write_key('a_idle.key', {0: [entry(0)], 1: [entry(0)]}, joints=2)
+        self.write_key('b_padded.key', {0: [entry(0)], 1: [entry(0)]}, joints=64)
+        out_json = self.root / 'lint.json'
+        proc = subprocess.run(
+            [sys.executable, '-B', '-m', 'sith.audit.keylint', str(self.keys_dir),
+             '--model', str(self.model_path), '--output', str(out_json)],
+            cwd=repo, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, '')
+        report = json.loads(out_json.read_text(encoding='utf-8'))
+        self.assertEqual(report['status'], 'consistent')
+        self.assertEqual(report['keys_checked'], 2)
+        self.assertEqual(report['totals']['consistent'], 2)
+        self.assertEqual(report['recommendations'], {'joints_64': 1})
+        self.assertEqual([row['key'] for row in report['keys']], ['a_idle.key', 'b_padded.key'])
+
+        # Existing --output is never overwritten.
+        code, _, err = self.run_cli([str(self.keys_dir), '--output', str(out_json)])
+        self.assertEqual(code, 2)
+        self.assertIn('Choose a new output file', err)
+
+    def test_cli_returns_nonzero_on_incompatible_unreadable_and_strict_review(self):
+        bad = self.write_key('bad_slot.key', {2: [entry(0)]}, joints=3)
+        code, out, _ = self.run_cli([str(bad), '--model', str(self.model_path)])
+        self.assertEqual(code, 1)
+        parsed = json.loads(out)
+        self.assertEqual(parsed['status'], 'incompatible')
+        self.assertEqual(parsed['issue_counts'], {'declared_joint_count_differs': 1, 'missing_model_slot': 1})
+
+        # Unreadable / truncated KEY yields JSON with unreadable status and exit code 1.
+        corrupt = self.keys_dir / 'corrupt.key'
+        corrupt.write_text('NOT A KEY FILE\n', encoding='utf-8')
+        code, out, _ = self.run_cli([str(corrupt)])
+        self.assertEqual(code, 1)
+        parsed = json.loads(out)
+        self.assertEqual((parsed['status'], parsed['totals']['unreadable']), ('incompatible', 1))
+
+        # Pop review returns 0 by default (advisory) and 1 under --strict; --no-pops skips pop scan.
+        pop_key = self.write_key('jump.key', {1: [entry(0), entry(5, (0, 30, 0))]}, joints=64)
+        code_default, out_default, _ = self.run_cli([str(pop_key), '--model', str(self.model_path)])
+        self.assertEqual(code_default, 0)
+        self.assertEqual(json.loads(out_default)['status'], 'review')
+        code_strict, _, _ = self.run_cli([str(pop_key), '--model', str(self.model_path), '--strict'])
+        self.assertEqual(code_strict, 1)
+        code_nopops, out_nopops, _ = self.run_cli([str(pop_key), '--model', str(self.model_path), '--no-pops', '--strict'])
+        self.assertEqual(code_nopops, 0)
+        self.assertEqual(json.loads(out_nopops)['status'], 'consistent')
+
+        # Missing path or empty folder fails argument validation with exit code 2.
+        empty_dir = self.root / 'empty'
+        empty_dir.mkdir()
+        for invalid in ([str(self.root / 'missing.key')], [str(empty_dir)]):
+            code, _, _ = self.run_cli(invalid)
+            self.assertEqual(code, 2)
 
 
 if __name__ == '__main__':

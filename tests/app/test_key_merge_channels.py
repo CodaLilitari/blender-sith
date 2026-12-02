@@ -172,3 +172,141 @@ class KeyMergeChannelTests(SceneTestCase):
             self.assertFalse(curve.mute)
         self.scene.frame_set(2)
         self.assertAlmostEqual(self.obj.location.x, 3, places=5)
+
+
+class ReplaceDrivenTracksTests(SceneTestCase):
+    """Layered KEY preview (clearScene=False, replaceDrivenTracks=True) clears only driven joints."""
+
+    def setUp(self):
+        super().setUp()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.scene = bpy.context.scene
+        self.scene.timeline_markers.clear()
+        self.root = self.make_joint('wrapper', -1)
+        self.lower = self.make_joint('k_hip', 0, self.root)
+        self.upper = self.make_joint('k_rforearm', 1, self.lower)
+        bpy.context.view_layer.objects.active = self.root
+
+        # Base full-body clip (frames 0..12, with intermediate keys at frames 2, 6, 11).
+        base = Key('base_sit.key')
+        base.numJoints, base.numFrames, base.fps = 2, 12, 15.0
+        lower_node, upper_node = KeyNode(), KeyNode()
+        lower_node.idx, lower_node.meshName = 0, 'k_hip'
+        upper_node.idx, upper_node.meshName = 1, 'k_rforearm'
+        lower_node.keyframes = [self.kf(0, pos=(0, 0, -0.04)), self.kf(6, pos=(0, 0, -0.04)),
+                                self.kf(11, pos=(0, 0, -0.04))]
+        upper_node.keyframes = [self.kf(0, rot=(5, 0, 0)), self.kf(2, rot=(10, 0, 0)),
+                                self.kf(6, rot=(15, 0, 0)), self.kf(11, rot=(15, 0, 0))]
+        base.nodes = [lower_node, upper_node]
+        self.base_path = self.folder / 'base_sit.key'
+        saveKey(base, self.base_path, '')
+
+        # Layered upper-body clip driving ONLY node 1 across frames 0..30 (entries at 0, 9, 29).
+        overlay = Key('overlay_drink.key')
+        overlay.numJoints, overlay.numFrames, overlay.fps = 2, 30, 15.0
+        drink_node = KeyNode()
+        drink_node.idx, drink_node.meshName = 1, 'k_rforearm'
+        e0 = self.kf(0, rot=(0, 0, 0), drot=(10, 0, 0))
+        e9 = self.kf(9, rot=(90, 0, 0))
+        e29 = self.kf(29, rot=(90, 0, 0))
+        drink_node.keyframes = [e0, e9, e29]
+        overlay.nodes = [drink_node]
+        self.overlay_path = self.folder / 'overlay_drink.key'
+        saveKey(overlay, self.overlay_path, '')
+
+    def make_joint(self, name, idx, parent=None):
+        obj = bpy.data.objects.new(name, None)
+        self.scene.collection.objects.link(obj)
+        obj.parent, obj.rotation_mode = parent, kImEulerOrder
+        obj.sith_model3do_hnode_idx, obj.sith_model3do_hnode_name = idx, name
+        return obj
+
+    @staticmethod
+    def kf(frame, pos=(0, 0, 0), rot=(0, 0, 0), drot=(0, 0, 0)):
+        entry = Keyframe()
+        entry.frame = frame
+        entry.position = Vector3f(*pos)
+        entry.orientation = Vector3f(*rot)
+        entry.deltaRotation = Vector3f(*drot)
+        entry.flags = KeyframeFlag.OrientationChange if any(drot) else KeyframeFlag.NoChange
+        return entry
+
+    def test_replace_driven_tracks_clears_driven_joint_while_preserving_lower_body_and_custom_curves(self):
+        importKey(self.base_path, self.scene, True, True, False)
+        self.upper['prop'] = 3.0
+        self.upper.keyframe_insert(data_path='["prop"]', frame=4)
+        lower_before = [(c.data_path, c.array_index, [tuple(p.co) for p in c.keyframe_points])
+                        for c in getActionFCurves(self.lower)]
+
+        # Default replaceDrivenTracks=False retains base keys at frames 2, 6, 11 on upper.
+        importKey(self.overlay_path, self.scene, False, True, False)
+        pitch_curve = next(c for c in getActionFCurves(self.upper)
+                           if c.data_path == 'rotation_euler' and c.array_index == 0)
+        self.assertIn(6.0, [round(p.co[0], 4) for p in pitch_curve.keyframe_points])
+
+        # With replaceDrivenTracks=True, prior transform keys on upper are cleared cleanly.
+        importKey(self.base_path, self.scene, True, True, False)
+        self.upper['prop'] = 3.0
+        self.upper.keyframe_insert(data_path='["prop"]', frame=4)
+        importKey(self.overlay_path, self.scene, False, True, False, replaceDrivenTracks=True)
+
+        # Lower body retains 100% of its base_sit F-curves.
+        lower_after = [(c.data_path, c.array_index, [tuple(p.co) for p in c.keyframe_points])
+                       for c in getActionFCurves(self.lower)]
+        self.assertEqual(lower_after, lower_before)
+        self.scene.frame_set(14)
+        self.assertAlmostEqual(self.lower.location.z, -0.04, places=6)
+
+        # Upper body evaluates pure linear ramp 0 -> 90 deg across frames 0..9 (60 deg at frame 6, not old 15 deg!).
+        pitch_curve = next(c for c in getActionFCurves(self.upper)
+                           if c.data_path == 'rotation_euler' and c.array_index == 0)
+        self.assertEqual([round(p.co[0], 4) for p in pitch_curve.keyframe_points], [0.0, 9.0, 29.0, 30.0])
+        self.scene.frame_set(6)
+        self.assertAlmostEqual(self.upper.rotation_euler.x, 60.0 * 3.141592653589793 / 180.0, places=5)
+        self.scene.frame_set(14)
+        self.assertAlmostEqual(self.upper.rotation_euler.x, 90.0 * 3.141592653589793 / 180.0, places=5)
+
+        # Non-transform custom property curve on upper is preserved.
+        prop_curve = next(c for c in getActionFCurves(self.upper) if c.data_path == '["prop"]')
+        self.assertEqual([tuple(p.co) for p in prop_curve.keyframe_points], [(4.0, 3.0)])
+
+    def test_replace_driven_tracks_isolates_shared_slots_and_preserves_on_preflight_error(self):
+        importKey(self.base_path, self.scene, True, True, False)
+        outsider = self.make_joint('outsider', 99)
+        outsider.animation_data_create()
+        outsider.animation_data.action = self.upper.animation_data.action
+        outsider.animation_data.action_slot = self.upper.animation_data.action_slot
+        outsider_before = [(c.data_path, c.array_index, [tuple(p.co) for p in c.keyframe_points])
+                           for c in getActionFCurves(outsider)]
+
+        # Nearby conflicting merge time on upper (0.00005) succeeds when replaceDrivenTracks=True.
+        self.upper.location.x = 5.0
+        self.upper.keyframe_insert(data_path='location', index=0, frame=0.00005)
+        outsider_with_conflict = [(c.data_path, c.array_index, [tuple(p.co) for p in c.keyframe_points])
+                                  for c in getActionFCurves(outsider)]
+        importKey(self.overlay_path, self.scene, False, True, False, replaceDrivenTracks=True)
+        self.assertNotEqual(outsider.animation_data.action, self.upper.animation_data.action)
+        self.assertEqual([(c.data_path, c.array_index, [tuple(p.co) for p in c.keyframe_points])
+                          for c in getActionFCurves(outsider)], outsider_with_conflict)
+        self.assertGreater(len(outsider_before), 0)
+
+        # Transform driver on driven joint still rejects before mutating earlier joints.
+        importKey(self.base_path, self.scene, True, True, False)
+        driver = self.upper.driver_add('location', 0)
+        driver.driver.expression = '2.0'
+        two_track = Key('two.key')
+        two_track.numJoints, two_track.numFrames, two_track.fps = 2, 10, 15.0
+        n0, n1 = KeyNode(), KeyNode()
+        n0.idx, n0.meshName, n0.keyframes = 0, 'k_hip', [self.kf(0, pos=(1, 2, 3))]
+        n1.idx, n1.meshName, n1.keyframes = 1, 'k_rforearm', [self.kf(0)]
+        two_track.nodes = [n0, n1]
+        two_path = self.folder / 'two.key'
+        saveKey(two_track, two_path, '')
+        lower_curves = [(c.data_path, c.array_index, [tuple(p.co) for p in c.keyframe_points])
+                        for c in getActionFCurves(self.lower)]
+        with self.assertRaisesRegex(ValueError, 'transform drivers'):
+            importKey(two_path, self.scene, False, True, False, replaceDrivenTracks=True)
+        self.assertEqual([(c.data_path, c.array_index, [tuple(p.co) for p in c.keyframe_points])
+                          for c in getActionFCurves(self.lower)], lower_curves)

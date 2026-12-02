@@ -24,6 +24,24 @@ class ModelKeyBindingTests(unittest.TestCase):
         self.assertEqual(report["status"], "consistent")
         self.assertEqual(report["matched_names"], 1)
 
+    def test_padded_64_joints_is_consistent_while_other_mismatch_is_review(self):
+        self.track.idx = 1
+        self.key.numJoints = 64
+        for target in ("JKDF2", "MOTS"):
+            report = auditModelKey(self.model, self.key, target)
+            self.assertEqual((report["status"], report["issue_counts"]), ("consistent", {}))
+        # Non-64 mismatch still flags declared_joint_count_differs.
+        for joints in (1, 18):
+            self.key.numJoints = joints
+            report = auditModelKey(self.model, self.key)
+            self.assertEqual((report["status"], report["issue_counts"]),
+                             ("review", {"declared_joint_count_differs": 1}))
+        # Empty 0-node model still flags JOINTS 64 as differing.
+        empty, _ = load3do(TV / "model/empty.3do")
+        self.key.nodes = []
+        self.key.numJoints = 64
+        self.assertEqual(auditModelKey(empty, self.key)["issue_counts"], {"declared_joint_count_differs": 1})
+
     def test_misnamed_slot_and_missing_slot_have_different_verdicts(self):
         self.track.idx = 0
         report = auditModelKey(self.model, self.key)

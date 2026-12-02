@@ -33,11 +33,12 @@ from ..model.model3do import Model3do, Mesh3doNode
 kKeyFrameSnapTolerance = 0.0001  # Blender's F-curve exact-key matching tolerance, in frames.
 
 
-def importKey(keyPath: str, scene: bpy.types.Scene, clearScene: bool, validateActiveObject: bool, namedMarkers: bool, *, allowErrors=False, requireFrameZero=True, warnings=None):
+def importKey(keyPath: str, scene: bpy.types.Scene, clearScene: bool, validateActiveObject: bool, namedMarkers: bool, *, allowErrors=False, requireFrameZero=True, replaceDrivenTracks: bool = False, warnings=None):
     """Apply KEY tracks to a model in the supplied, currently active context scene."""
     with BenchmarkMeter(' done in {:.4f} sec.'):
         print("importing KEY: %r..." % (keyPath), end="")
 
+        replaceDriven = bool(replaceDrivenTracks) and not clearScene
         recoveryWarnings = []
         sourceKey = keyLoader.loadKey(keyPath, allowErrors=allowErrors, warnings=recoveryWarnings)
         key = keyForPlayback(sourceKey)
@@ -91,8 +92,9 @@ def importKey(keyPath: str, scene: bpy.types.Scene, clearScene: bool, validateAc
                 if not clearScene and samplesByJoint[node.idx] and aobj.rotation_mode != kImEulerOrder:
                     rotation_paths = ('rotation_euler', 'rotation_quaternion', 'rotation_axis_angle')
                     animation = aobj.animation_data
-                    hasRotation = any(curve.is_valid and not curve.mute and curve.data_path in rotation_paths
-                                      for curve in getActionFCurves(aobj))
+                    hasRotation = (not replaceDriven) and any(
+                        curve.is_valid and not curve.mute and curve.data_path in rotation_paths
+                        for curve in getActionFCurves(aobj))
                     hasProcedural = animation and (
                         any(not driver.mute and driver.data_path in rotation_paths for driver in animation.drivers)
                         or _has_nla_rotation(animation, rotation_paths)
@@ -104,14 +106,17 @@ def importKey(keyPath: str, scene: bpy.types.Scene, clearScene: bool, validateAc
                     if any(not driver.mute and driver.data_path in transform_paths
                            for driver in aobj.animation_data.drivers):
                         raise ValueError(f"Mute or remove transform drivers on '{aobj.name}' before merging a KEY, or enable Clear scene")
-                    _validate_import_channels(aobj)
+                    if replaceDriven:
+                        validateKeyActionState(aobj)
+                    else:
+                        _validate_import_channels(aobj)
                 pivot = objPivot(aobj, forAnimation=True)
                 if not all(math.isfinite(value) for value in pivot):
                     raise ValueError(f"Pivot on '{aobj.name}' must be finite")
                 pivots[node.idx] = tuple(pivot)
             destinations.append((node, aobj))
 
-        _validate_import_pivots(destinations, samplesByJoint, clearScene)
+        _validate_import_pivots(destinations, samplesByJoint, clearScene, replaceDriven=replaceDriven)
         # Check every destination-adjusted sample before clearing any action.
         # Python arithmetic avoids float32 overflow or RNA's silent clamping.
         positionsByJoint = {
@@ -123,7 +128,7 @@ def importKey(keyPath: str, scene: bpy.types.Scene, clearScene: bool, validateAc
             if aobj is None:
                 continue
             coordinates = _get_import_coordinates(samplesByJoint[node.idx], positionsByJoint[node.idx])
-            if not clearScene:
+            if not clearScene and not replaceDriven:
                 _validate_import_merge_times(aobj, coordinates)
 
         if clearScene:
@@ -143,6 +148,8 @@ def importKey(keyPath: str, scene: bpy.types.Scene, clearScene: bool, validateAc
                     animation.action = animation.action.copy()
                     if identifier is not None:
                         animation.action_slot = animation.action.slots[identifier]
+                if replaceDriven:
+                    _clear_obj_transform_fcurves(aobj)
 
         # 2. Restore playback metadata and markers. Fractional marker times live
         # in marker names because Blender timeline markers have integer frames.
@@ -191,8 +198,9 @@ def importKey(keyPath: str, scene: bpy.types.Scene, clearScene: bool, validateAc
             # Retain exact discontinuity/late-start data for a replacement import;
             # later export can reuse it while the generated curves stay unedited.
             rememberImportedJump(aobj, node, key.numFrames,
-                                 clearScene and (node.keyframes[0].frame > 0.0
-                                                 or any(getattr(entry, '_left_limit', False) for entry in samples)))
+                                 (clearScene or replaceDriven) and (
+                                     node.keyframes[0].frame > 0.0
+                                     or any(getattr(entry, '_left_limit', False) for entry in samples)))
 
         # Set current frame to 0
         scene.frame_set(0)
@@ -275,7 +283,22 @@ def _prepare_import_samples(key, *, requireFrameZero=True):
     return samples
 
 
-def _validate_import_pivots(destinations, samplesByJoint, clearScene):
+def _clear_obj_transform_fcurves(obj: bpy.types.Object):
+    """Remove existing transform F-curves on obj's active action slot before replacing its track."""
+    animation = obj.animation_data
+    if animation is None or animation.action is None or animation.action_slot is None:
+        return
+    transform_paths = ('location', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle')
+    for layer in animation.action.layers:
+        for strip in layer.strips:
+            if hasattr(strip, 'channelbag'):
+                channelbag = strip.channelbag(animation.action_slot)
+                if channelbag is not None:
+                    for curve in [c for c in channelbag.fcurves if c.data_path in transform_paths]:
+                        channelbag.fcurves.remove(curve)
+
+
+def _validate_import_pivots(destinations, samplesByJoint, clearScene, *, replaceDriven=False):
     """Preflight incoming poses, not just the destination's current Pivot state."""
     incoming = {obj: samplesByJoint[node.idx] for node, obj in destinations if obj is not None}
     rotation_paths = ('rotation_euler', 'rotation_quaternion', 'rotation_axis_angle')
@@ -301,8 +324,10 @@ def _validate_import_pivots(destinations, samplesByJoint, clearScene):
                 raise ValueError(f"Bake parent rotation for Pivot-constrained object '{obj.name}' before KEY import")
             if not clearScene:
                 animation = parent.animation_data
-                hasRotation = any(curve.is_valid and not curve.mute and curve.data_path in rotation_paths
-                                  for curve in getActionFCurves(parent))
+                parentReplaced = replaceDriven and bool(samples)
+                hasRotation = (not parentReplaced) and any(
+                    curve.is_valid and not curve.mute and curve.data_path in rotation_paths
+                    for curve in getActionFCurves(parent))
                 hasDriver = animation and any(not driver.mute and driver.data_path in rotation_paths
                                               for driver in animation.drivers)
                 if hasRotation or hasDriver or _has_nla_rotation(animation, rotation_paths):

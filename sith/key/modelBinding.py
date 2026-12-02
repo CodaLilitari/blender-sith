@@ -74,7 +74,12 @@ def auditModelKey(model, key, key_target="JKDF2"):
     for level, code, details in keyTargetFindings(key, key_target):
         finding(level, code, **details)
 
-    if key.numJoints != len(model.meshHierarchy):
+    max_joints = kKeyTargetLimits[key_target][0]
+    model_joints = len(model.meshHierarchy)
+    # JOINTS padded to the target's 64-node puppet limit is intentional for shared
+    # custom packs (RECOMMENDED_JOINTS); tracks past model_joints still fail below.
+    if key.numJoints != model_joints and not (
+            key.numJoints == max_joints and 0 < model_joints < max_joints):
         finding(1, "declared_joint_count_differs")
     aligned = all(node.idx == slot for slot, node in enumerate(model.meshHierarchy))
     if not aligned:
