@@ -1,6 +1,6 @@
 # Blender-Sith MCP companion
 
-This source version of the optional local stdio server exposes 14 tools, including the read-only `audit_motion` for layered poses and KEY transitions. The released 1.3.0 companion exposes 13 tools. It uses the official Python MCP SDK and runs each job as a fresh process in the configured runtime: background Blender, or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
+The released 1.3.0 server has 13 tools. This source revision adds `audit_motion` for layered poses and KEY transitions and `inspect_motion_routes` for static COG inspection. The local stdio server can trace COG animation calls, inspect and convert models, check KEY binding, run the [asset audits](#audit-tools), reseat KEYs, run regressions and package the extension. It uses the official Python MCP SDK. Blender jobs run in a fresh process using background Blender or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
 
 The 1.3.0 companion includes the audit tools and `reseat_keys`. Point the `addon` setting at the matching 1.3.0 extension or source as described below.
 
@@ -10,6 +10,7 @@ For general scene interaction, use this format-specific companion alongside the 
 | --- | --- |
 | `server_info` | Read configured roots, resource limits and supported operations without launching Blender. |
 | `audit_motion(model_path, keys, settings, key_dir?, attachments?)` | Measure a layered character pose or crossfade on copies of explicitly selected assets. See the [motion jobs and limits](audits/motion.md). Read `audit.motion.status` and `audit.motion.findings` even when the worker passed. |
+| `inspect_motion_routes(path, member=None)` | Read animation call sites in one COG directly from source. Reports line, enclosing label, argument, and layer for `PlayKey`, `jkPlayPOVKey`, and `PlayMode`. Indexed and runtime arguments retain their expressions. |
 | `inspect_3do(path)` | Parse one allowlisted 3DO and return format version, geoset/mesh/vertex/face/hierarchy counts, and up to 100 material names. The first 32 geosets also report native triangles, quads, n-gons and triangle equivalents. It does not load referenced files. |
 | `audit_model_key(model_path, key_path, key_target)` | Compare a 3DO hierarchy with one text KEY. Return track-index/name discrepancies, source and skipped marker counts, JKDF2 or MOTS KEY export-limit findings and hashes of both inputs. |
 | `convert_3do_to_blend(path)` | Import geoset zero into a new `.blend` in a unique job directory. Geometry and placeholder materials only; no texture/palette lookup. JK 2.1 UV coordinates remain unnormalized without texture dimensions. |
@@ -24,6 +25,10 @@ For general scene interaction, use this format-specific companion alongside the 
 | `reseat_keys(model_path, key_dir, ...)` | Reseat the KEYs of a folder for one 3DO. Writes reseated copies of the KEYs that change, only inside the job directory. |
 
 The `addon` setting selects the source for parsing, conversion, regression, packaging and the audits. Packaging requires `sith/blender_manifest.toml` and a top-level `LICENSE` in that checkout. Use matching source for the binding API, the geometry-only import option and the audit modules: an add-on without them gives `process_failed` with a diagnostic.
+
+### Trace motion before capturing gameplay
+
+From the source checkout run `python -m sith.motion_routes weapon.gob --member cog/weapon.cog`. A loose `.cog` works with the same command. The companion accepts the same two inputs under its configured read roots. For a first-person change, inspect the `pov_key` calls, then compare them with `thing_key` and `puppet_mode` in the relevant handler and its callees. The report gives the SHA-256 of the COG bytes. A declared default can be overridden at runtime. Confirm the selected move, the target of a thing KEY, and visible trails separately in the game. One invocation reads one script and does not follow other COGs or PUPs. Limits are 1 MiB per COG, 256 declarations and 256 call sites. The companion accepts GOB/GOO archives up to 512 MiB.
 
 ## Will this KEY animate the intended joint?
 
@@ -236,7 +241,7 @@ Run `python -B -m unittest discover -s tests -p test_mcp_server.py -v` with `TEM
   --evidence /srv/blender-sith-smoke.json
 ```
 
-This checks that the catalog holds exactly the 14 tools of this source revision, exercises inspection, `audit_budget` and conversion, independently verifies the produced blend hash, runs the regressions, builds an extension and verifies traversal rejection. It requires an authorized valid synthetic 3DO and creates new jobs. Its evidence file must be new and outside Git. Keep its absolute-path-bearing evidence local or sanitize it before publication.
+This checks that the catalog holds the expected tools, exercises inspection, `audit_budget` and conversion, independently verifies the produced blend hash, runs the regressions, builds an extension and verifies traversal rejection. It requires an authorized valid synthetic 3DO and creates new jobs. Its evidence file must be new and outside Git. Keep its absolute-path-bearing evidence local or sanitize it before publication.
 
 Exercise the paired-file audit separately with the same SDK environment and config:
 

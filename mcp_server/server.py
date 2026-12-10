@@ -20,6 +20,9 @@ from typing import Any
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from sith.motion_routes import MAX_COG, inspect_routes
+
 VERSION = "1.3.0"
 MAX_INPUT = 64 * 1024 * 1024
 MAX_LOG = 1024 * 1024
@@ -256,15 +259,23 @@ class Service:
         self.job_root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
 
-    def source(self, value, extension=".3do"):
+    def source(self, value, extension=".3do", *, limit=None):
         path = checked_path(value)
         if not any(path.is_relative_to(root) for root in self.read_roots):
             raise ValueError("Input is outside configured read roots")
         if path.suffix.lower() != extension:
             raise ValueError(f"Input must be a {extension} file")
-        if path.stat().st_size > MAX_INPUT:
-            raise ValueError("Input exceeds the 64 MiB limit")
+        if path.stat().st_size > (MAX_INPUT if limit is None else limit):
+            mib = 64 if limit is None else limit // (1024 * 1024)
+            raise ValueError(f"Input exceeds the {mib} MiB limit")
         return path
+
+    def motion_routes(self, path, member=None):
+        ext = Path(path).suffix.lower()
+        if ext not in {".cog", ".gob", ".goo"}:
+            raise ValueError("Expected a .cog, .gob or .goo")
+        source = self.source(path, ext, limit=MAX_COG if ext == ".cog" else 512 * 1024 * 1024)
+        return inspect_routes(source, member)
 
     @staticmethod
     def snapshot(source, destination):
@@ -369,7 +380,7 @@ class Service:
                 "read_roots": [str(p) for p in self.read_roots], "job_root": str(self.job_root),
                 "input_limit_bytes": MAX_INPUT, "key_folder_limits": {"files": MAX_KEY_FILES, "bytes": MAX_KEY_BYTES},
                 "job_input_limit_bytes": MAX_JOB_INPUT, "report_limit_bytes": MAX_REPORT,
-                "tools": ["server_info", "inspect_3do", "audit_model_key", "convert_3do_to_blend", "run_regression", "build_extension",
+                "tools": ["server_info", "inspect_motion_routes", "inspect_3do", "audit_model_key", "convert_3do_to_blend", "run_regression", "build_extension",
                           *AUDIT_TOOLS],
                 "limits": ["Local trusted-user service, not an OS sandbox", "No interactive session or arbitrary Python tool",
                            "Geometry-only import: no implicit MAT/CMP reads; JK 2.1 UV normalization needs texture dimensions",
@@ -818,7 +829,7 @@ class Service:
 def create_server(service):
     from mcp.server import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
-    server = MCPServer("blender-sith", version=VERSION, instructions="Operate only on explicitly authorized 3DO and KEY inputs. Outputs are new jobs. Inspect status, receipts and limitations before claiming success. An audit's status passed means the audit ran; its verdict is in audit.<section>.status, and a count is a lead to look at, not a verdict.")
+    server = MCPServer("blender-sith", version=VERSION, instructions="Operate only on explicitly authorized inputs. Outputs are new jobs. Inspect status, receipts and limitations before claiming success. An audit's status passed means the audit ran; its verdict is in audit.<section>.status, and a count is a lead to look at, not a verdict.")
 
     def invoke(fn, *args):
         try:
@@ -830,6 +841,11 @@ def create_server(service):
     def server_info() -> dict[str, Any]:
         """Return configured scope and limits; does not launch Blender."""
         return service.info()
+
+    @server.tool()
+    def inspect_motion_routes(path: str, member: str | None = None) -> dict[str, Any]:
+        """List static thing KEY, first-person KEY and puppet-mode call sites in one named COG. Accepts a loose file or one exact GOB/GOO member. Runtime choices and visual results require separate evidence."""
+        return invoke(service.motion_routes, path, member)
 
     @server.tool()
     def inspect_3do(path: str) -> dict[str, Any]:
