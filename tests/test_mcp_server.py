@@ -927,7 +927,7 @@ class AuditWorkerTests(unittest.TestCase):
                      if isinstance(node, ast.ImportFrom) and node.module}
         self.assertFalse(imported & {"bpy", "bmesh", "mathutils", "bpy_extras"}, imported)
         self.assertEqual(set(self.worker.AUDITS), {"budget", "segmentation", "articulation", "ground", "lint",
-                                                   "track_slots", "reseat"})
+                                                   "track_slots", "reseat", "motion"})
 
 
 if __name__ == "__main__":
