@@ -45,9 +45,10 @@ AUDIT_STATUSES = {
     "lint": {"consistent", "review", "incompatible", "no_tracks"},
     "track_slots": {"consistent", "review", "incompatible"},
     "reseat": {"fail", "review", "reseated", "unchanged"},
+    "motion": {"measured", "within_limits", "over_limits", "insufficient_coverage"},
 }
 AUDIT_TOOLS = ["audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys",
-               "audit_track_slots", "reseat_keys"]
+               "audit_track_slots", "reseat_keys", "audit_motion"]
 
 
 def load_helper(name, path):
@@ -146,6 +147,79 @@ def file_names(name, values):
             raise ValueError(f"{name} names {value!r} twice")
         seen.add(value.casefold())
     return list(values)
+
+
+def motion_parameters(settings, available, prop_names):
+    """Admission rules for read-only motion jobs. Resource locators are supplied separately."""
+    if not isinstance(settings, dict):
+        raise ValueError("settings must be an object")
+    op = choice("operation", settings.get("operation"), ("body", "whirl"))
+    common = {"operation", "limits"}
+    permitted = ({"outgoing", "incoming", "outgoingFrames", "incomingFrames", "joints"} if op == "whirl" else
+                 {"frames", "layers", "baseline", "groups", "feet", "pairs", "probeRanges", "samples",
+                  "geoset", "tolerance", "timelineFps"})
+    if set(settings) - common - permitted:
+        raise ValueError("unknown or non-audit field in motion settings")
+    def items(name, values, maximum, minimum=0):
+        if not isinstance(values, list) or not minimum <= len(values) <= maximum:
+            raise ValueError(f"{name} needs {minimum} to {maximum} items")
+        return values
+    def node(value):
+        return whole("node", value, 0, 1023)
+    def part(value):
+        return value if isinstance(value, str) and value in prop_names else node(value)
+    def key(value):
+        if not isinstance(value, str) or value.casefold() not in available:
+            raise ValueError("layer or transition KEY must be an explicitly selected filename")
+        return available[value.casefold()]
+    def frames(name):
+        return [number(name, f, 0, 1e7) for f in items(name, settings.get(name), 256, 1)]
+    out = {"operation": op}
+    if op == "whirl":
+        if prop_names:
+            raise ValueError("attachments apply only to body audits")
+        out.update(outgoing=key(settings.get("outgoing")), incoming=key(settings.get("incoming")),
+                   outgoingFrames=frames("outgoingFrames"), incomingFrames=frames("incomingFrames"))
+        if len(out["outgoingFrames"]) * len(out["incomingFrames"]) > 4096:
+            raise ValueError("split crossfades exceeding 4096 frame combinations")
+        if "joints" in settings:
+            out["joints"] = [node(v) for v in items("joints", settings["joints"], 128, 1)]
+        gates = {"crossfadeDegrees", "withinDegrees", "jumpDegrees"}
+    else:
+        out["frames"] = frames("frames")
+        out["samples"] = whole("samples", settings.get("samples", 160), 1, 2048)
+        out["geoset"] = whole("geoset", settings.get("geoset", 0), 0, 63)
+        out["tolerance"] = number("tolerance", settings.get("tolerance", .0002), 0, 100)
+        if "timelineFps" in settings:
+            out["timelineFps"] = number("timelineFps", settings["timelineFps"], .001, 10000)
+        for name in ("baseline", "layers"):
+            out[name] = []
+            for layer in items(name, settings.get(name, []), 16):
+                if not isinstance(layer, dict) or set(layer)-{"key", "frame", "rate", "weight", "priority", "clamp"}:
+                    raise ValueError("invalid motion layer fields")
+                out[name].append(dict(key=key(layer.get("key")), frame=number("frame",layer.get("frame",0),-1e7,1e7),
+                                      rate=number("rate",layer.get("rate",0),-1000,1000),
+                                      weight=number("weight",layer.get("weight",1),0,16),
+                                      priority=whole("priority",layer.get("priority",0),0,255),
+                                      clamp=flag("clamp",layer.get("clamp",True))))
+        if "groups" in settings:
+            out["groups"] = [node(v) for v in items("groups", settings["groups"], 128, 1)]
+        if "feet" in settings:
+            out["feet"] = [part(v) for v in items("feet", settings["feet"], 128)]
+        if "pairs" in settings:
+            out["pairs"] = [[part(v) for v in items("pair", pair, 2, 2)]
+                            for pair in items("pairs", settings["pairs"], 128, 1)]
+        if "probeRanges" in settings:
+            out["probeRanges"] = []
+            for row in items("probeRanges", settings["probeRanges"], 128):
+                a, b, lo, hi = items("range", row, 4, 4)
+                out["probeRanges"].append([node(a), node(b), number("lower", lo,-100,100), number("upper",hi,-100,100)])
+        gates = {"shareAboveStand", "depthAboveStand", "footBelowStand"}
+    limits = settings.get("limits", {})
+    if not isinstance(limits, dict) or set(limits)-gates:
+        raise ValueError("invalid motion limits for the selected operation")
+    out["limits"] = {k: number(k,v,0,1e7) for k,v in limits.items()}
+    return out
 
 
 class Service:
@@ -491,7 +565,7 @@ class Service:
             raise ValueError("The output folder holds files the result does not list")
         return list(outputs.values())
 
-    def audit_job(self, kind, parameters, sections, *, model=None, keys=None, reference=None, characters=(),
+    def audit_job(self, kind, parameters, sections, *, model=None, keys=None, reference=None, characters=(), attachments=(),
                   outputs=None):
         """Snapshot the named inputs, run one fixed audit in the configured runtime, accept a bounded result.
 
@@ -507,6 +581,7 @@ class Service:
         """
         listings = ([keys] if keys is not None else []) + [listing for _, _, listing in characters]
         paths = [path for path in (model, reference) if path is not None] + [path for _, path, _ in characters]
+        paths.extend(path for _, _, path in attachments)
         sizes = [path.stat().st_size for path in paths] + [size for listing in listings for _, _, size in listing["files"]]
         if sum(sizes) > MAX_JOB_INPUT:
             raise ValueError("The inputs of one audit job exceed the 256 MiB limit")
@@ -522,6 +597,14 @@ class Service:
                 request_inputs["reference"] = str(job / "reference.key")
             if keys is not None:
                 inputs["keys"], request_inputs["keys"] = self.snapshot_keys(keys, job / "keys")
+            if attachments:
+                inputs["attachments"], request_inputs["attachments"] = [], []
+                for index, (name, joint, path) in enumerate(attachments):
+                    dest = job / f"prop-{index}.3do"
+                    digest = self.snapshot(checked_path(str(path)), dest)
+                    inputs["attachments"].append({"name": name, "joint": joint, "source": str(path),
+                                                  "sha256": digest, "size": dest.stat().st_size})
+                    request_inputs["attachments"].append({"name": name, "joint": joint, "model": str(dest)})
             if characters:
                 inputs["characters"], request_inputs["characters"] = [], []
                 for index, (name, path, listing) in enumerate(characters):
@@ -578,6 +661,36 @@ class Service:
     def audit_budget(self, path, target="JKDF2"):
         choice("target", target, ("JKDF2", "MOTS", "IJIM", "GRIM"))
         return self.audit_job("budget", {"target": target}, {"budget": AUDIT_STATUSES["budget"]}, model=self.source(path))
+
+    def audit_motion(self, model_path, key_dir, keys, settings, attachments=None):
+        """Take snapshots of explicit read roots and pass only validated audit parameters to the native worker."""
+        if not isinstance(keys, list) or len(keys) > 16:
+            raise ValueError("keys must list up to 16 plain .key filenames")
+        names = file_names("keys", keys) if keys else []
+        if not names and key_dir is not None:
+            raise ValueError("omit key_dir for a rest-only audit")
+        model = self.source(model_path)
+        listing = self.key_folder(key_dir, names) if names else None
+        available = {name.casefold(): name for name, _, _ in listing["files"]} if listing else {}
+        if attachments is None:
+            attachments = []
+        if not isinstance(attachments, list) or len(attachments) > 8:
+            raise ValueError("attachments must list up to 8 mounted props")
+        props = []
+        labels = set()
+        for item in attachments:
+            if not isinstance(item, dict) or set(item) != {"name", "joint", "model_path"}:
+                raise ValueError("each attachment needs name, joint and allowlisted model_path")
+            name = item["name"]
+            if not isinstance(name, str) or not name.isidentifier() or len(name) > 40 or name in labels:
+                raise ValueError("attachment names must be distinct identifiers of up to 40 characters")
+            joint = whole("joint", item["joint"], 0, 1023)
+            props.append((name, joint, self.source(item["model_path"])))
+            labels.add(name)
+        parameters = motion_parameters(settings, available, labels)
+        parameters["model_name"] = model.name
+        return self.audit_job("motion", parameters, {"motion": AUDIT_STATUSES["motion"]}, model=model,
+                              keys=listing, attachments=props)
 
     def audit_segmentation(self, model_path, reference_key=None, reference_frame=0.0, zero_rotations=None,
                            key_dir=None, keys=None, step=2.0, geoset=0, detail="review"):
@@ -763,6 +876,16 @@ def create_server(service):
     def audit_budget(path: str, target: str = "JKDF2") -> dict[str, Any]:
         """Count one allowlisted .3do against the retail JKDF2/MOTS limits (512 vertices, 768 texture vertices and 512 faces per mesh, 24 corners per face, 4 geosets, 64 nodes). target JKDF2 or MOTS gives a verdict; IJIM or GRIM gives counts only. Counts the file as stored. Read audit.budget.status and audit.budget.warnings."""
         return invoke(service.audit_budget, path, target)
+
+    @server.tool()
+    def audit_motion(model_path: str, keys: list[str], settings: dict[str, Any],
+                     key_dir: str | None = None, attachments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Read-only native character motion measurements. Set settings.operation to body (frames, layers, baseline,
+        directed pairs, feet) or whirl (outgoing/incoming selected KEY filenames and outgoingFrames/incomingFrames).
+        Reference keys by their file names in one allowlisted key_dir, or use [] for a rest pose. Optional attachments
+        have name, joint and allowlisted model_path. Read audit.motion.status and findings. Per-project limits and
+        examples are in docs/audits/motion.md. This tool never writes candidate KEYs."""
+        return invoke(service.audit_motion, model_path, key_dir, keys, settings, attachments)
 
     @server.tool()
     def audit_segmentation(model_path: str, reference_key: str | None = None, reference_frame: float = 0.0,

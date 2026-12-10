@@ -89,7 +89,7 @@ class PackagingTests(unittest.TestCase):
         data = b'\x00\xff\r\nresource payload\n'
         (self.source / 'icon.dat').write_bytes(data)
         (self.source / 'scratch.py').write_bytes(b'# no index: normal files are included\n')
-        with patch.dict(os.environ, {'PATH': ''}):
+        with patch.object(packager.subprocess, 'run', side_effect=AssertionError('Source archive consulted Git')):
             packager.create_package(self.source, self.output)
         with zipfile.ZipFile(self.output) as archive:
             self.assertEqual(archive.read('icon.dat'), data)
@@ -172,7 +172,8 @@ class PackagingTests(unittest.TestCase):
         (self.root / '.git').mkdir()
         self.output.parent.mkdir()
         self.output.write_bytes(b'previous package')
-        with patch.dict(os.environ, {'PATH': ''}), self.assertRaisesRegex(ValueError, 'Git'):
+        with patch.object(packager.subprocess, 'run', side_effect=FileNotFoundError('git')), \
+                self.assertRaisesRegex(ValueError, 'Git'):
             packager.create_package(self.source, self.output)
         self.assertEqual(self.output.read_bytes(), b'previous package')
 

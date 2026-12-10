@@ -1,6 +1,6 @@
 # Blender-Sith MCP companion
 
-This optional local stdio server can trace COG animation calls, inspect and convert models, check KEY binding, run the [asset audits](#audit-tools), reseat KEYs, run regressions and package the extension. It uses the official Python MCP SDK. Blender jobs run in a fresh process using background Blender or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
+The released 1.3.0 server has 13 tools. This source revision adds `audit_motion` for layered poses and KEY transitions and `inspect_motion_routes` for static COG inspection. The local stdio server can trace COG animation calls, inspect and convert models, check KEY binding, run the [asset audits](#audit-tools), reseat KEYs, run regressions and package the extension. It uses the official Python MCP SDK. Blender jobs run in a fresh process using background Blender or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
 
 The 1.3.0 companion includes the audit tools and `reseat_keys`. Point the `addon` setting at the matching 1.3.0 extension or source as described below.
 
@@ -9,6 +9,7 @@ For general scene interaction, use this format-specific companion alongside the 
 | Tool | Behavior |
 | --- | --- |
 | `server_info` | Read configured roots, resource limits and supported operations without launching Blender. |
+| `audit_motion(model_path, keys, settings, key_dir?, attachments?)` | Measure a layered character pose or crossfade on copies of explicitly selected assets. See the [motion jobs and limits](audits/motion.md). Read `audit.motion.status` and `audit.motion.findings` even when the worker passed. |
 | `inspect_motion_routes(path, member=None)` | Read animation call sites in one COG directly from source. Reports line, enclosing label, argument, and layer for `PlayKey`, `jkPlayPOVKey`, and `PlayMode`. Indexed and runtime arguments retain their expressions. |
 | `inspect_3do(path)` | Parse one allowlisted 3DO and return format version, geoset/mesh/vertex/face/hierarchy counts, and up to 100 material names. The first 32 geosets also report native triangles, quads, n-gons and triangle equivalents. It does not load referenced files. |
 | `audit_model_key(model_path, key_path, key_target)` | Compare a 3DO hierarchy with one text KEY. Return track-index/name discrepancies, source and skipped marker counts, JKDF2 or MOTS KEY export-limit findings and hashes of both inputs. |
@@ -85,7 +86,7 @@ Every parameter is checked before a job is created. A refused call returns a too
 - `lint_keys` loads each KEY the way the engine reads it (`strictTracks=False`), so it sees tracks the default loader refuses. It checks each header against the `target`'s limits (JOINTS, markers, names, FRAMES and FPS) with or without `model_path`; `model_path` adds the full binding audit, `joints_below_model` and position jumps.
 - `reseat_keys` takes its seats from `stand_key` at `stand_frame`, or with `rest_seats: true` from the model's rest positions. Give one of the two. Use the rest positions only when the rest pose matches the stand KEY.
 
-Each tool plays every KEY alone. The joint sweep of `audit_articulation`, `audit_ground` and the test poses of `audit_segmentation` sample each KEY at `0, step, 2*step ...` up to `FRAMES - 1` at most, and the seat offsets stop below `FRAMES`. Sampling the last interval, up to `FRAMES` (`toEnd=True`), runs only from Python. So do `auditCameraReading`, `keyPriorityReport`, layered poses, carried weapon meshes, the joint-gap cameras and anchor settings other than `scale`, the cut-lint thresholds and joint lists, and `removeFaces`. `pieceColours` runs from Python and from **Colour Pieces** in Blender; neither it nor `removeFaces` is an MCP tool.
+The individual-clip tools play every KEY alone. The source version of `audit_motion` handles layered poses, mounted props and two-clip crossfades. The joint sweep of `audit_articulation`, `audit_ground` and the test poses of `audit_segmentation` sample each KEY at `0, step, 2*step ...` up to `FRAMES - 1` at most, and the seat offsets stop below `FRAMES`. Sampling the last interval, up to `FRAMES` (`toEnd=True`), runs only from Python in those tools. Other Python APIs cover `auditCameraReading`, `keyPriorityReport`, the joint-gap cameras and anchor settings other than `scale`, the cut-lint thresholds and joint lists, and `removeFaces`. `pieceColours` runs from Python and from **Colour Pieces** in Blender; neither it nor `removeFaces` is an MCP tool.
 
 ### What `reseat_keys` writes
 

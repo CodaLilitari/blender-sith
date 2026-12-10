@@ -181,7 +181,7 @@ class ServiceTests(unittest.TestCase):
     def test_info_does_not_launch_runtime(self):
         info = self.service.info()
         self.assertEqual(info["transport"], "stdio")
-        self.assertEqual(len(info["tools"]), 14)
+        self.assertEqual(len(info["tools"]), 15)
         self.assertIn("inspect_motion_routes", info["tools"])
         self.assertTrue(set(server.AUDIT_TOOLS) <= set(info["tools"]))
         self.assertIn("No game-runtime compatibility claim", info["limits"])
@@ -447,6 +447,19 @@ class AuditInputTests(unittest.TestCase):
     def assertNoJob(self):
         self.assertFalse(list(self.service.job_root.iterdir()))
 
+    def test_motion_only_accepts_read_only_operations_and_snapshotted_inputs(self):
+        outside = self.root / "separate.3do"
+        outside.write_text(two_boxes())
+        for settings, attachments in [
+                ({"operation":"arms"}, None),
+                ({"operation":"body","frames":[0],"model":"other.3do"}, None),
+                ({"operation":"body","frames":[0],"layers":[{"key":"absent.key"}]}, None),
+                ({"operation":"body","frames":list(range(257))}, None),
+                ({"operation":"body","frames":[0]}, [{"name":"demo","joint":1,"model_path":str(outside)}])]:
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                self.service.audit_motion(str(self.model), str(self.keys), ["A.key"], settings, attachments)
+        self.assertNoJob()
+
     def test_folder_lists_regular_key_files_in_order_and_counts_links(self):
         try:
             (self.keys / "link.key").symlink_to(self.keys / "b.key")
@@ -624,6 +637,23 @@ class AuditJobTests(unittest.TestCase):
         self.assertEqual(full["budget"]["geosets"][0]["vertices"], 625)
         self.assertEqual(audit["full_report"], "report.json")
         self.assertEqual(audit["inputs"]["model"]["hierarchy_nodes"], 1)
+
+    def test_motion_body_and_whirl_reports_share_the_cli_gates(self):
+        body = {"operation":"body","frames":[0,2],"timelineFps":15,"samples":8,"pairs":[["cap",0]],
+                "limits":{"footBelowStand":0}}
+        attachments = [{"name":"cap","joint":1,"model_path":str(self.model)}]
+        result = self.service.audit_motion(str(self.model),None,[],body,attachments)
+        audit, full = self.assertPassed(result)
+        self.assertNotIn("outputs",result)
+        self.assertEqual(result["inputs"]["attachments"][0]["sha256"],sha256(self.model))
+        self.assertEqual(audit["motion"]["status"],"insufficient_coverage")
+        self.assertEqual(full["motion"]["pairs"][0]["source"],"cap")
+        settings = {"operation":"whirl","outgoing":"STILL.key","incoming":"lift.key","outgoingFrames":[0],
+                    "incomingFrames":[0,1],"limits":{"crossfadeDegrees":1}}
+        result = self.service.audit_motion(str(self.model),str(self.keys),["still.key","lift.key"],settings)
+        audit, full = self.assertPassed(result)
+        self.assertEqual(audit["motion"]["status"],"within_limits")
+        self.assertIn("incomingSeconds",full["motion"]["crossfade"][0])
 
     def test_budget_summary_of_a_model_with_many_geosets_stays_bounded(self):
         # 40 geosets of 64 meshes with long names: each geoset row of the full report holds 64 mesh
@@ -908,7 +938,7 @@ class AuditWorkerTests(unittest.TestCase):
                      if isinstance(node, ast.ImportFrom) and node.module}
         self.assertFalse(imported & {"bpy", "bmesh", "mathutils", "bpy_extras"}, imported)
         self.assertEqual(set(self.worker.AUDITS), {"budget", "segmentation", "articulation", "ground", "lint",
-                                                   "track_slots", "reseat"})
+                                                   "track_slots", "reseat", "motion"})
 
 
 if __name__ == "__main__":
