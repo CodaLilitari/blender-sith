@@ -513,7 +513,33 @@ def audit_reseat(request, progress):
     return inputs, {"reseat": report}, {"reseat": summary, "outputs": outputs}
 
 
-AUDITS = {"budget": audit_budget, "segmentation": audit_segmentation, "articulation": audit_articulation,
+def audit_motion(request, progress):
+    inputs = request["inputs"]
+    job = dict(request["parameters"])
+    if job.get("operation") not in ("body", "whirl"):
+        raise ValueError("only read-only motion audits are admitted")
+    name = job.pop("model_name")
+    paths = inputs.get("keys", [])
+    job.update(model=inputs["model"], keys={Path(p).name: p for p in paths}, attachments=inputs.get("attachments", []))
+    progress.update(stage="measuring " + job["operation"], keys_total=len(paths))
+    report, candidate = native("motion").runJob(job, Path(request["report"]).parent, maxPairs=128, maxEntries=16384)
+    if candidate is not None:
+        raise ValueError("motion audit unexpectedly returned a candidate")
+    report["model"] = name
+    summary = pick(report, ("status", "operation", "model", "frames", "floor", "limits"))
+    cut(summary, "findings", report["findings"], 32)
+    for field, metric in (("pairs", "depth"), ("feet", "lowest"), ("crossfade", "degrees")):
+        if field in report:
+            cut(summary, field, sorted(report[field], key=lambda r: r[metric], reverse=field!="feet"))
+    if "within" in report:
+        entries = [dict(clip=label, **row) for label, rows in report["within"].items() for row in rows]
+        entries.sort(key=lambda r: max(r["degrees"],r["jumpDegrees"]), reverse=True)
+        cut(summary, "within", entries)
+    progress.update(keys_done=len(paths))
+    return {"model": name, "keys": len(paths)}, {"motion": report}, {"motion": summary}
+
+
+AUDITS = {"motion": audit_motion, "budget": audit_budget, "segmentation": audit_segmentation, "articulation": audit_articulation,
           "ground": audit_ground, "lint": audit_lint, "track_slots": audit_track_slots, "reseat": audit_reseat}
 
 

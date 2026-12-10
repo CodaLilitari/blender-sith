@@ -18,7 +18,7 @@ from .key.keyWriter import saveKey
 from .model.model3doLoader import load3do
 
 
-def _runJob(job, base):
+def _runJob(job, base, maxPairs, maxEntries):
     """Return (JSON-ready report, optional KEY). Paths in jobs resolve relative to base."""
     model = load3do(base / job['model'])[0]
     keys = {name: loadKey(base / path) for name, path in job['keys'].items()}
@@ -26,6 +26,8 @@ def _runJob(job, base):
     joints = job.get('joints')
     if operation in ('whirl', 'bridge'):
         a, b = keys[job['outgoing']], keys[job['incoming']]
+        if maxEntries is not None and sum(len(n.keyframes) for k in (a,b) for n in k.nodes) > maxEntries:
+            raise ValueError('clip pair exceeds the worker KEY entry limit')
         if operation == 'bridge':
             key = makeBridge(model, a, b, frames=job['frames'], fps=job['fps'],
                              outgoingFrame=job['outgoingFrame'], incomingFrame=job['incomingFrame'], joints=joints)
@@ -57,6 +59,10 @@ def _runJob(job, base):
                             attachments=attachments, samples=job.get('samples', 160),
                             probeRanges=job.get('probeRanges', []))
     geometry = body(model)
+    if maxPairs is not None and job.get('pairs') is None:
+        parts = len(geometry.chunks)
+        if parts*(parts-1) > maxPairs:
+            raise ValueError('select directed pairs for a model with more than the worker pair limit')
     def layers(specs, t):
         result = []
         for spec in specs:
@@ -83,7 +89,7 @@ def _runJob(job, base):
     return dict(operation=operation, **report), None
 
 
-def runJob(job, base):
+def runJob(job, base, *, maxPairs=None, maxEntries=None):
     """Attach body identity, timeline units and explicit optional CI thresholds to the results."""
     op = job['operation']
     limits = job.get('limits', {})
@@ -92,7 +98,7 @@ def runJob(job, base):
     for name, limit in limits.items():
         if name not in allowed or not math.isfinite(limit) or limit < 0:
             raise ValueError(f'invalid limit {name!r} for {op!r}')
-    report, key = _runJob(job, base)
+    report, key = _runJob(job, base, maxPairs, maxEntries)
     report['model'] = Path(job['model']).name
     findings = []
     measured = set()

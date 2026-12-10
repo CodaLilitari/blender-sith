@@ -96,6 +96,10 @@ The solver reports the largest sampled penalty before and after at each requeste
 
 ## Python entry points
 
+The matching source revision of the MCP companion advertises `audit_motion` in its tool list. Supply an allowlisted absolute `model_path`, an absolute `key_dir`, and an explicit `keys` list of up to 16 plain filenames. Put the `body` or `whirl` operation and its parameters inside `settings`; refer to the KEYs there by filename. For a rest pose use `keys: []` and omit `key_dir`. An optional top-level `attachments` list accepts up to eight objects with `name`, a joint index and allowlisted `model_path`.
+
+For example, a `settings` object of `{"operation":"whirl","outgoing":"stand.key","incoming":"swing.key","outgoingFrames":[0,5],"incomingFrames":[0,1],"limits":{"crossfadeDegrees":20}}` tests four reachable frame pairs. The bounded worker admits up to 256 timeline samples, 4,096 crossfade frame combinations, 16,384 entries across the two KEYs and 128 directed body pairs. Group and joint selectors are numeric indices. Each result includes the full report path, snapshot receipts, a bounded findings list and total counts. Look for the threshold or coverage outcome under `audit.motion.status`.
+
 - `sith.key.keyMotion.auditTransition` and `auditInterpolation` return measurements.
 - `sith.key.keyMotion.rebranchKey` and `makeBridge` return new native KEY resources.
 - `sith.audit.bodyclearance.BodyGeometry` and `auditBody` accept models, optional attachments and an iterable of frame labels and native `PoseLayer` sets.
