@@ -181,12 +181,23 @@ class ServiceTests(unittest.TestCase):
     def test_info_does_not_launch_runtime(self):
         info = self.service.info()
         self.assertEqual(info["transport"], "stdio")
-        self.assertEqual(len(info["tools"]), 13)
+        self.assertEqual(len(info["tools"]), 14)
+        self.assertIn("inspect_motion_routes", info["tools"])
         self.assertTrue(set(server.AUDIT_TOOLS) <= set(info["tools"]))
         self.assertIn("No game-runtime compatibility claim", info["limits"])
         self.assertTrue(any("human or a game test" in line for line in info["limits"]))
         self.assertEqual(info["key_folder_limits"], {"files": 512, "bytes": 64 * 1024 * 1024})
         self.assertFalse(list((self.root / "jobs").iterdir()))
+
+    def test_motion_routes_uses_allowlist_and_needs_no_runtime_job(self):
+        script = self.read / "routing.cog"
+        script.write_text("symbols\nend\ncode\nfire:\nPlayMode(p, 12);\nend\n")
+        self.assertEqual(self.service.motion_routes(str(script))["layer_counts"], {"puppet_mode": 1})
+        outside = self.root / "outside.cog"
+        outside.write_bytes(script.read_bytes())
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.service.motion_routes(str(outside))
+        self.assertFalse(list(self.service.job_root.iterdir()))
 
     def test_allowlist_accepts_exact_input(self):
         self.assertEqual(self.service.source(str(self.input)), self.input)

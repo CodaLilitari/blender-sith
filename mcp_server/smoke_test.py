@@ -21,7 +21,7 @@ async def check(config, source, evidence_file):
     async with Client(server) as client:
         response = await client.list_tools()
         evidence["tools"] = [tool.name for tool in response.tools]
-        expected = {"server_info", "inspect_3do", "audit_model_key", "convert_3do_to_blend", "run_regression", "build_extension",
+        expected = {"server_info", "inspect_motion_routes", "inspect_3do", "audit_model_key", "convert_3do_to_blend", "run_regression", "build_extension",
                     "audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys", "audit_track_slots",
                     "reseat_keys"}
         if set(evidence["tools"]) != expected:
