@@ -1,0 +1,417 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Seams between rigid pieces closed on both pieces (no Blender, no game data)."""
+from pathlib import Path
+import math
+import tempfile
+import unittest
+
+import numpy as np
+
+from sith.audit.articulation import auditArticulation
+from sith.audit.budget import auditBudget
+from sith.audit.pose import PoseLayer, poseModel, posedNodeVertices
+from sith.key.key import Key, Keyframe, KeyframeFlag, KeyNode
+from sith.model.model3do import Mesh3do, Mesh3doFace, Mesh3doNode, Model3do, Model3doGeoSet
+from sith.model.model3doLoader import Model3doFileVersion, load3do
+from sith.model.model3doWriter import save3do
+from sith.model.seamClosures import CLOSURE_STEPS, REST_VIEWS, closeSeams, pieceSeams, stillPairs
+from sith.types import Vector2f, Vector3f, Vector4f
+
+RADIUS = 0.02
+SIDES = 8
+
+
+def ring(z, radius=RADIUS, sides=SIDES):
+    return [(radius * math.cos(2 * math.pi * k / sides), radius * math.sin(2 * math.pi * k / sides), z)
+            for k in range(sides)]
+
+
+class Builder:
+    """A mesh built from polygons wound counter-clockwise seen from outside, with one texture vertex per vertex."""
+
+    def __init__(self, index, name):
+        self.mesh = Mesh3do(index, name)
+        self.mesh.radius = 0.0
+        self.where = {}
+
+    def vertex(self, point):
+        key = tuple(round(float(x), 9) for x in point)
+        if key not in self.where:
+            self.where[key] = len(self.mesh.vertices)
+            self.mesh.vertices.append(Vector3f(*key))
+            # The texture runs round the tube and along it.
+            self.mesh.uvs.append(Vector2f(64.0 * (math.atan2(key[1], key[0]) / math.pi), 640.0 * key[2]))
+            self.mesh.vertexColors.append(Vector4f(0.0, 0.0, 0.0, 1.0))
+            length = math.sqrt(sum(x * x for x in key)) or 1.0
+            self.mesh.normals.append(Vector3f(*(x / length for x in key)))
+            self.mesh.radius = max(self.mesh.radius, length)
+        return self.where[key]
+
+    def face(self, points, material=0):
+        face = Mesh3doFace()
+        face.materialIdx = material
+        face.vertexIdxs = [self.vertex(p) for p in points]
+        face.uvIdxs = list(face.vertexIdxs)
+        a, b, c = (np.array(points[k]) for k in range(3))
+        normal = np.cross(b - a, c - a)
+        face.normal = Vector3f(*(normal / (np.linalg.norm(normal) or 1.0)))
+        self.mesh.faces.append(face)
+        return face
+
+
+def tube(index, name, bottom, top, *, capBottom=False, capTop=False, segments=1, quads=True, skip=()):
+    """An eight-sided tube from z = ``bottom`` to ``top``, open at each end unless capped.
+
+    ``skip`` lists side columns left out (an opening down the side).
+    """
+    b = Builder(index, name)
+    heights = [bottom + (top - bottom) * s / segments for s in range(segments + 1)]
+    for low, high in zip(heights, heights[1:]):
+        lower, upper = ring(low), ring(high)
+        for k in range(SIDES):
+            if k in skip:
+                continue
+            n = (k + 1) % SIDES
+            if quads:
+                b.face([lower[k], lower[n], upper[n], upper[k]])
+            else:
+                b.face([lower[k], lower[n], upper[n]])
+                b.face([lower[k], upper[n], upper[k]])
+    if capTop:
+        b.face(ring(top))
+    if capBottom:
+        b.face(list(reversed(ring(bottom))))
+    return b.mesh
+
+
+def cone(index, name, rim, tip):
+    """A shallow cone under a rim at z = ``rim`` with its point at z = ``tip`` < ``rim``; faces look down and out."""
+    b = Builder(index, name)
+    points = ring(rim)
+    for k in range(SIDES):
+        b.face([points[(k + 1) % SIDES], points[k], (0.0, 0.0, tip)])
+    return b.mesh
+
+
+def assemble(meshes, rows):
+    """``rows``: (name, parent, mesh index, position) per hierarchy node, the root first."""
+    model = Model3do('seams.3do')
+    model.materials = ['a.mat']
+    model.radius = 0.5
+    model.insertOffset = Vector3f(0.0, 0.0, 0.0)
+    geoset = Model3doGeoSet()
+    geoset.meshes = list(meshes)
+    model.geosets.append(geoset)
+    for i, (name, parent, mesh, position) in enumerate(rows):
+        node = Mesh3doNode(name)
+        node.idx = i
+        node.parentIdx = parent
+        node.meshIdx = mesh
+        node.position = Vector3f(*position)
+        node.rotation = Vector3f(0.0, 0.0, 0.0)
+        node.pivot = Vector3f(0.0, 0.0, 0.0)
+        model.meshHierarchy.append(node)
+    model.reorderNodes(requireRoot=True)
+    return model
+
+
+def leg(drop=0.03, segments=1, **lower):
+    """root -> thigh (z 0 to 0.1, closed on top) -> calf (z -0.1 to 0, closed below): one shared rim at z = 0.
+
+    The calf's node sits ``drop`` below the rim, so by default the rim is not at either mesh's origin.
+    """
+    thigh = tube(0, 'thigh', 0.0, 0.1, capTop=True, segments=segments)
+    calf = tube(1, 'calf', drop - 0.1, drop, capBottom=True, segments=segments, **lower)
+    return assemble([thigh, calf], [('root', -1, -1, (0.0, 0.0, 0.5)), ('thigh', 0, 0, (0.0, 0.0, 0.0)),
+                                    ('calf', 1, 1, (0.0, 0.0, -drop))])
+
+
+def bendKey(model, node, pitch=90.0, name='bend.key'):
+    """``node`` turns from its rest rotation to ``pitch`` degrees over 10 frames; every other node holds still."""
+    key = Key(name)
+    key.numFrames = 11
+    key.fps = 15.0
+    key.numJoints = len(model.meshHierarchy)
+    for i, n in enumerate(model.meshHierarchy):
+        track = KeyNode()
+        track.idx = i
+        track.meshName = n.name
+        for frame, angle in ((0.0, 0.0), (10.0, pitch if i == node else 0.0)):
+            kf = Keyframe()
+            kf.frame = frame
+            kf.flags = KeyframeFlag(3)
+            kf.position = Vector3f(*n.position)
+            kf.orientation = Vector3f(angle, 0.0, 0.0)
+            kf.deltaPosition = Vector3f(0.0, 0.0, 0.0)
+            kf.deltaRotation = Vector3f((pitch / 10.0) if (i == node and frame == 0.0) else 0.0, 0.0, 0.0)
+            track.keyframes.append(kf)
+        key.nodes.append(track)
+    return key
+
+
+def showsSurface(model, frames, origin, direction):
+    """Whether a viewer at ``origin`` looking along ``direction`` sees a face. A face seen from behind is skipped,
+    as the engine skips it (``rdModel3_DrawMesh``), so a look into an open end sees the room."""
+    world = posedNodeVertices(model, frames)
+    for i, node in enumerate(model.meshHierarchy):
+        if node.meshIdx < 0:
+            continue
+        for face in model.geosets[0].meshes[node.meshIdx].faces:
+            p = world[i][list(face.vertexIdxs)]
+            for k in range(1, len(p) - 1):
+                e1, e2 = p[k] - p[0], p[k + 1] - p[0]
+                if np.cross(e1, e2) @ direction >= 0:
+                    continue
+                h = np.cross(direction, e2)
+                det = e1 @ h
+                if abs(det) < 1e-18:
+                    continue
+                t = origin - p[0]
+                u = (t @ h) / det
+                q = np.cross(t, e1)
+                v = (direction @ q) / det
+                if u >= 0 and v >= 0 and u + v <= 1 and (e2 @ q) / det > 0:
+                    return True
+    return False
+
+
+def openEdgeCount(mesh):
+    """Edges with a face on one side only, by position."""
+    points = [tuple(round(x, 9) for x in v) for v in mesh.vertices]
+    directed = set()
+    for face in mesh.faces:
+        ids = [points[k] for k in face.vertexIdxs]
+        directed.update(zip(ids, ids[1:] + ids[:1]))
+    return sum((b, a) not in directed for a, b in directed)
+
+
+class SeamTests(unittest.TestCase):
+    def test_a_shared_rim_is_one_seam(self):
+        model = leg()
+        self.assertEqual(pieceSeams(model), [{'nodes': [1, 2], 'names': ['thigh', 'calf'], 'shared_edges': SIDES}])
+
+    def test_rims_apart_are_no_seam(self):
+        model = leg()
+        model.meshHierarchy[2].position = Vector3f(0.0, 0.0, -0.031)
+        self.assertEqual(pieceSeams(model), [])
+        self.assertEqual(len(pieceSeams(model, weld=2e-3)), 1)
+
+    def test_still_pairs_follow_the_keys(self):
+        model = leg()
+        self.assertEqual(stillPairs(model, [bendKey(model, 2)], [(1, 2)]), set())
+        self.assertEqual(stillPairs(model, [bendKey(model, 1)], [(1, 2)]), {(1, 2)})     # the thigh carries the calf
+        self.assertEqual(stillPairs(model, [], [(1, 2)]), {(1, 2)})
+
+
+class CloseSeamsTests(unittest.TestCase):
+    def setUp(self):
+        self.model = leg()
+        self.key = bendKey(self.model, 2)
+
+    def test_both_pieces_are_closed_with_a_fan_on_their_own_rim(self):
+        out, report = closeSeams(self.model, [self.key])
+        self.assertEqual(report['status'], 'closed')
+        self.assertEqual((report['closures_made'], report['closures_left_open']), (2, 0))
+        self.assertEqual((report['faces_added'], report['vertices_added'], report['texture_vertices_added']),
+                         (2 * SIDES, 2, 0))
+        for closure in report['closures']:
+            self.assertTrue(closure['closed_loop'])
+            self.assertEqual(closure['edges'], SIDES)
+            self.assertEqual(closure['shape'], 'toward the neighbour')
+            self.assertAlmostEqual(closure['height_in_rim_radii'], 0.12)
+            self.assertAlmostEqual(closure['rim_mean_radius'], RADIUS)
+            self.assertEqual(closure['rest_pixels'], 0)
+        thigh, calf = out.geosets[0].meshes
+        self.assertEqual((openEdgeCount(thigh), openEdgeCount(calf)), (0, 0))
+        # Each new vertex lies on the tube's axis, 0.12 radii beyond its piece's rim.
+        self.assertEqual(tuple(round(x, 9) for x in thigh.vertices[-1]), (0.0, 0.0, round(-0.12 * RADIUS, 9)))
+        self.assertEqual(tuple(round(x, 9) for x in calf.vertices[-1]), (0.0, 0.0, round(0.03 + 0.12 * RADIUS, 9)))
+        self.assertEqual(auditBudget(out)['status'], 'within_limits')
+
+    def test_closure_faces_look_away_from_their_piece_and_continue_its_texture(self):
+        out, report = closeSeams(self.model, [self.key])
+        for closure, outward in zip(report['closures'], (-1.0, 1.0)):
+            mesh = out.geosets[0].meshes[closure['mesh']]
+            source = self.model.geosets[0].meshes[closure['mesh']]
+            for face in mesh.faces[closure['first_face']:]:
+                self.assertEqual(len(face.vertexIdxs), 3)
+                p = [np.array(tuple(mesh.vertices[k])) for k in face.vertexIdxs]
+                self.assertGreater(np.cross(p[1] - p[0], p[2] - p[0])[2] * outward, 0.0)
+                self.assertGreater(face.normal.z * outward, 0.0)
+                self.assertEqual(face.materialIdx, 0)
+                # One row: the closure uses the piece's own texture vertices.
+                self.assertTrue(all(k < len(source.uvs) for k in face.uvIdxs))
+            self.assertEqual(len(mesh.normals), len(mesh.vertices))
+            self.assertEqual(len(mesh.vertexColors), len(mesh.vertices))
+
+    def test_the_input_is_not_changed_and_the_result_loads_back(self):
+        before = [(len(m.vertices), len(m.uvs), len(m.faces)) for m in self.model.geosets[0].meshes]
+        out, report = closeSeams(self.model, [self.key])
+        self.assertEqual(before, [(len(m.vertices), len(m.uvs), len(m.faces)) for m in self.model.geosets[0].meshes])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'closed.3do'
+            save3do(out, path, Model3doFileVersion.Version2_1, 'seam closure test')
+            back, _ = load3do(path)
+        self.assertEqual([len(m.faces) for m in back.geosets[0].meshes], [b[2] + SIDES for b in before])
+
+    def test_pieces_that_never_move_against_each_other_are_left_alone(self):
+        out, report = closeSeams(self.model, [bendKey(self.model, 1)])
+        self.assertEqual(report['status'], 'unchanged')
+        self.assertEqual(report['closures'], [])
+        self.assertIn('rest-pose relation', report['seams'][0]['skipped'])
+        self.assertEqual([len(m.faces) for m in out.geosets[0].meshes],
+                         [len(m.faces) for m in self.model.geosets[0].meshes])
+        self.assertEqual(closeSeams(self.model)[1]['status'], 'closed')                  # no KEYs: every seam is closed
+
+    def test_more_rows_make_a_dome_with_its_own_texture_vertices(self):
+        out, report = closeSeams(self.model, [self.key], rows=3)
+        self.assertEqual(report['status'], 'closed')
+        for closure in report['closures']:
+            self.assertEqual((closure['vertices_added'], closure['faces_added'], closure['texture_vertices_added']),
+                             (2 * SIDES + 1, 5 * SIDES, 4 * SIDES))
+        self.assertEqual([openEdgeCount(m) for m in out.geosets[0].meshes], [0, 0])
+
+    def test_triangles_and_quads_close_alike(self):
+        report = closeSeams(leg(quads=False), [self.key])[1]
+        self.assertEqual((report['status'], report['faces_added']), ('closed', 2 * SIDES))
+
+    def test_a_look_into_the_bent_knee_sees_the_room_before_and_surface_after(self):
+        model = leg(drop=0.0)                                # the knee's pivot at the middle of the rim
+        key = bendKey(model, 2)
+        out, _ = closeSeams(model, [key])
+        frames = poseModel(model, (PoseLayer(key, 10.0),), vertices=False).frames        # the calf turned 90 degrees
+        calf = frames[2]
+        outOfTheCalf = calf[:3, :3] @ np.array([0.0, 0.0, 1.0])
+        looks = 0
+        for x in (-0.6, -0.3, 0.0, 0.3, 0.6):
+            for y in (-0.6, -0.3, 0.0, 0.3, 0.6):
+                onRim = calf[:3, :3] @ np.array([x * RADIUS, y * RADIUS, 0.0]) + calf[:3, 3]
+                if onRim[2] > calf[2, 3] - 0.2 * RADIUS:     # this part of the calf's end is inside the thigh
+                    continue
+                looks += 1
+                eye = onRim + 0.05 * outOfTheCalf
+                self.assertFalse(showsSurface(model, frames, eye, -outOfTheCalf))
+                self.assertTrue(showsSurface(out, frames, eye, -outOfTheCalf))
+        self.assertEqual(looks, 10)
+
+    def test_the_notch_between_two_closed_ends_stays_daylight_for_the_joint_sweep(self):
+        # A documented limit (docs/seam-closures.md): the closures close each piece's end, not the gap that
+        # opens between the two ends on the outside of a far bend. The sweep counts any polygon as cover, so it
+        # measures that gap and not the open ends. Walls fine enough near the pivot for its anchors.
+        model = leg(drop=0.0, segments=5)
+        key = bendKey(model, 2)
+        out, report = closeSeams(model, [key])
+        self.assertEqual(report['status'], 'closed')
+        before = auditArticulation(model, [key], step=1.0, toEnd=True)
+        after = auditArticulation(out, [key], step=1.0, toEnd=True)
+        self.assertEqual((before['totals']['joints_measured'], after['totals']['joints_measured']), (1, 1))
+        self.assertGreater(before['totals']['lines'], 0)
+        self.assertGreater(after['totals']['lines'], 0)
+
+
+class RestPoseTests(unittest.TestCase):
+    def test_a_closure_that_would_stand_out_through_the_neighbour_is_lowered(self):
+        # The neighbour is a shallow cone under the thigh's rim, 0.05 radii deep: a closure 0.12 or 0.06 radii toward
+        # it comes out through it, a flat one does not.
+        thigh = tube(0, 'thigh', 0.0, 0.1, capTop=True)
+        foot = cone(1, 'foot', 0.0, -0.05 * RADIUS)
+        model = assemble([thigh, foot], [('root', -1, -1, (0.0, 0.0, 0.5)), ('thigh', 0, 0, (0.0, 0.0, 0.0)),
+                                         ('foot', 1, 1, (0.0, 0.0, 0.0))])
+        out, report = closeSeams(model)
+        thighClosure, footClosure = report['closures']
+        self.assertEqual(thighClosure['shape'], 'flat')
+        self.assertEqual([step[0] for step in thighClosure['steps_tried']], [0.12, 0.06, 0.0])
+        for label, wrong, tested in thighClosure['steps_tried'][:2]:
+            self.assertGreater(wrong, max(2, tested // 1000))
+        self.assertEqual(thighClosure['steps_tried'][2][1], 0)
+        self.assertEqual(footClosure['shape'], 'toward the neighbour')       # up into the thigh, out of sight
+        self.assertEqual((thighClosure['rest_pixels'], footClosure['rest_pixels']), (0, 0))
+
+    def test_steps_and_views(self):
+        self.assertEqual(CLOSURE_STEPS[0], ('height', 1.0))
+        self.assertEqual(len(CLOSURE_STEPS), 12)
+        self.assertEqual(len(set(REST_VIEWS)), 12)
+
+
+class LeftOpenTests(unittest.TestCase):
+    def test_a_run_that_does_not_go_round_gets_the_closure_without_its_last_face(self):
+        # The calf has no wall in three of its eight columns, so five rim edges are shared, not eight.
+        model = leg(skip=(0, 1, 2))
+        out, report = closeSeams(model)
+        self.assertEqual(report['seams'][0]['shared_edges'], 5)
+        self.assertEqual([(c['closed_loop'], c['edges'], c.get('faces_added')) for c in report['closures']],
+                         [(False, 5, 5), (False, 5, 5)])
+
+    def test_fewer_shared_edges_than_min_edges_is_not_a_seam(self):
+        model = leg(skip=(0, 1, 2, 3, 4, 5))
+        out, report = closeSeams(model)
+        self.assertEqual(report['status'], 'unchanged')
+        self.assertEqual(report['seams'][0]['skipped'], 'fewer than 3 shared edges')
+        self.assertEqual(closeSeams(model, minEdges=2)[1]['closures_made'], 2)
+
+    def test_a_mesh_at_a_limit_is_left_open_and_named(self):
+        # 512 vertices: the closure's one new vertex would pass the limit.
+        thigh = tube(0, 'thigh', 0.0, 0.1, capTop=True, segments=63)
+        calf = tube(1, 'calf', -0.07, 0.03, capBottom=True)
+        model = assemble([thigh, calf], [('root', -1, -1, (0.0, 0.0, 0.5)), ('thigh', 0, 0, (0.0, 0.0, 0.0)),
+                                         ('calf', 1, 1, (0.0, 0.0, -0.03))])
+        out, report = closeSeams(model)
+        self.assertEqual(report['status'], 'partly_closed')
+        left, made = report['closures']
+        self.assertIn('over a limit', left['left_open'])
+        self.assertEqual((left['name'], made['name'], made['faces_added']), ('thigh', 'calf', SIDES))
+        self.assertEqual((len(out.geosets[0].meshes[0].vertices), len(out.geosets[0].meshes[0].faces)), (512, 505))
+        self.assertEqual((auditBudget(model)['status'], auditBudget(out)['status']), ('within_limits', 'within_limits'))
+        self.assertEqual(closeSeams(model, target='IJIM')[1]['status'], 'closed')         # no sourced limit there
+
+    def test_the_longest_run_is_closed_first_when_the_mesh_has_room_for_one(self):
+        # The calf has no wall in columns 0 and 5: the rim is shared along four edges and along two. The thigh has room
+        # for four more faces.
+        thigh = tube(0, 'thigh', 0.0, 0.1, capTop=True, segments=31, quads=False)        # 496 triangles and a lid
+        lid = thigh.faces[-1]
+        for _ in range(11):                                                              # 508 faces
+            again = Mesh3doFace()
+            again.materialIdx, again.vertexIdxs, again.uvIdxs, again.normal = 0, list(lid.vertexIdxs), list(lid.uvIdxs), lid.normal
+            thigh.faces.append(again)
+        calf = tube(1, 'calf', -0.07, 0.03, capBottom=True, skip=(0, 5))
+        model = assemble([thigh, calf], [('root', -1, -1, (0.0, 0.0, 0.5)), ('thigh', 0, 0, (0.0, 0.0, 0.0)),
+                                         ('calf', 1, 1, (0.0, 0.0, -0.03))])
+        out, report = closeSeams(model, minEdges=2)
+        onThigh = [(c['edges'], c.get('faces_added'), 'left_open' in c) for c in report['closures'] if c['name'] == 'thigh']
+        self.assertEqual(onThigh, [(4, 4, False), (2, None, True)])
+        self.assertEqual(len(out.geosets[0].meshes[0].faces), 512)
+
+    def test_a_lid_with_every_vertex_on_its_rim_is_closed_on_its_back(self):
+        # Neither side of a flat lid is away from it, and the engine does not draw its back. The closure faces
+        # against the lid's own face, wherever the mesh's own origin lies: a look up the open tube then sees surface.
+        for shift in (0.0, 0.0123):
+            thigh = tube(0, 'thigh', 0.0, 0.1)                                           # open at both ends
+            lid = Builder(1, 'lid')
+            lid.face(ring(0.1 - shift))                                                  # faces up
+            model = assemble([thigh, lid.mesh], [('root', -1, -1, (0.0, 0.0, 0.5)), ('thigh', 0, 0, (0.0, 0.0, 0.0)),
+                                                 ('lid', 1, 1, (0.0, 0.0, shift))])
+            out, report = closeSeams(model)
+            closure = next(c for c in report['closures'] if c['name'] == 'lid')
+            self.assertEqual((closure['faces_added'], closure['shape']), (SIDES, 'toward the neighbour'))
+            mesh = out.geosets[0].meshes[1]
+            self.assertLess(mesh.vertices[-1].z, 0.1 - shift)
+            self.assertTrue(all(face.normal.z < 0 for face in mesh.faces[closure['first_face']:]))
+            frames = poseModel(model, (), vertices=False).frames
+            eye, up = np.array([0.3 * RADIUS, 0.2 * RADIUS, 0.4]), np.array([0.0, 0.0, 1.0])
+            self.assertFalse(showsSurface(model, frames, eye, up))
+            self.assertTrue(showsSurface(out, frames, eye, up))
+
+    def test_a_mesh_two_nodes_carry_is_drawn_and_not_closed(self):
+        model = leg()
+        twin = Mesh3doNode('calf2')
+        twin.idx, twin.parentIdx, twin.meshIdx = 3, 1, 1
+        twin.position = Vector3f(0.2, 0.0, -0.03)
+        twin.rotation = twin.pivot = Vector3f(0.0, 0.0, 0.0)
+        model.meshHierarchy.append(twin)
+        out, report = closeSeams(model)
+        self.assertEqual(report['status'], 'unchanged')
+        self.assertEqual(report['shared_meshes'], [{'mesh': 1, 'name': 'calf', 'nodes': [2, 3]}])
+
+
+if __name__ == '__main__':
+    unittest.main()
