@@ -30,7 +30,7 @@ from sith.model.model3doWriter import save3do
 from sith.model.seamClosures import closeSeams
 
 model, version = load3do('body.3do')
-keys = loadKeyFolder('3do/key')                 # every KEY that will drive the model
+keys = loadKeyFolder('3do/key')                 # the KEYs the model's puppet plays, and no others
 closed, report = closeSeams(model, keys)
 print(report['status'], report['closures_made'], report['closures_left_open'])
 for closure in report['closures']:
@@ -42,17 +42,24 @@ save3do(closed, 'body-closed.3do', version, 'Seam closures.')
 From a shell:
 
 ```text
-python -m sith.model.seamClosures body.3do body-closed.3do --keys 3do/key
+python -m sith.model.seamClosures body.3do body-closed.3do --keys 3do/key --puppet misc/pup/ky.pup
 ```
 
 It prints the report and exits 0 when every closure was made, 1 when some were left open or nothing
-was changed. No file is written when nothing changed. Give it every KEY the model will play: the
-character's own and the stock ones it inherits.
+was changed. No file is written when nothing changed.
+
+**Which KEYs you give decides what counts as a joint.** Give the KEYs the model's puppet plays and no
+others. `--puppet` reads only the KEYs the PUP lists from the folder and reports any it does not
+find. A KEY made for another skeleton has tracks at node numbers that mean something else on this
+model. Red's first cohort run read every stock KEY, 146 of them made for other characters, and on 14
+of 69 players took the seam between a full piece and its overflow piece for a joint.
 
 ## How it works
 
 1. **Seams.** Each hierarchy node's mesh is a piece. A piece's open edges are the edges with a face
-   on one side only, welded by position inside the piece. The open edges of all pieces are welded
+   on one side only, welded by position inside the piece. An edge two faces use is closed,
+   whichever way they run it, so running the tool on its own result changes nothing. The open
+   edges of all pieces are welded
    in the rest pose (`weld`, 0.00002 JK units), and edges two pieces both have are a seam between
    them. A seam of fewer than `minEdges` edges (3) is left. `pieceSeams` lists the seams without
    changing anything.
@@ -82,9 +89,13 @@ character's own and the stock ones it inherits.
    body, summed over the views. A closure that covers more is moved one step on and the model is
    built again; the report's `passes` count the builds. Covering the room where the unchanged
    model showed the room is what a closure is for and is never counted.
-7. **Limits.** A closure that would take its mesh past the engine's limits is left
-   ([budget audit](audits/budget.md)). A mesh's radius is raised when a closure vertex lies outside
-   it.
+7. **Limits.** A closure that would take its mesh past the engine's limits
+   ([budget audit](audits/budget.md)) goes to a piece that rides with it instead: one that keeps
+   its rest-pose relation to it in every KEY given and has room, such as the overflow piece of a
+   full torso. That piece gets its own copy of the rim's vertices and of the texture vertices the
+   closure uses; the full mesh is not touched. No node is added and no KEY changes. With no such
+   piece, or with no KEYs given, the closure is left. A mesh's radius is raised when a closure
+   vertex lies outside it.
 
 ## Read the report
 
@@ -92,7 +103,7 @@ character's own and the stock ones it inherits.
 | --- | --- |
 | `status` | `closed`: closures were made and none was left open. `partly_closed`: some were left. `unchanged`: none was made. |
 | `seams` | Every two pieces that share open edges: their `nodes`, `names`, `shared_edges`, and why the seam was `skipped` when it was. |
-| `closures` | One row per rim run of a piece: `node`, `mesh`, `neighbours`, `closed_loop`, `edges` and `steps_tried` (step, wrong ray pairs, pairs tested). A closure that was made adds `shape`, `height_in_rim_radii`, `faces_added`, `vertices_added`, `texture_vertices_added`, `first_face` (its faces are the mesh's faces from there on) and `rest_pixels`. One that was not gives the reason in `left_open`. |
+| `closures` | One row per rim run of a piece: `node`, `mesh`, `neighbours`, `closed_loop`, `edges` and `steps_tried` (step, wrong ray pairs, pairs tested). A closure that was made adds `shape`, `height_in_rim_radii`, `faces_added`, `vertices_added`, `texture_vertices_added`, `first_face` (its faces are the mesh's faces from there on) and `rest_pixels`. When another piece carries it, `carried_by` names that piece and `mesh` is that piece's mesh. One that was not made gives the reason in `left_open`. |
 | `passes` | One row per build: closures made, and how many the pixel test moved on. |
 | `largest_mesh` | The largest vertex, texture-vertex and face counts of a mesh after the edit. |
 | `shared_meshes` | Meshes several nodes carry. They are drawn and never closed. |
@@ -102,7 +113,7 @@ The usual reasons a closure is left open:
 | `left_open` | What to do |
 | --- | --- |
 | fewer than 3 edges in this run | Nothing, usually: two pieces touch along a sliver. |
-| would take the mesh over a limit | Split the piece first (an overflow node, see [mesh limits](companion-models.md#mesh-limits)), then close. |
+| would take the mesh over a limit | Give the puppet's KEYs, so that the pieces that ride with it are known. If the report then says no piece that rides with it has room, split the piece (an overflow node, see [mesh limits](companion-models.md#mesh-limits)) and close again. |
 | every step left to try shows over the skin in the rest pose | The rim is far from flat, or the source had two shells there (a boot under a trouser leg). Model that joint by hand. |
 | rim edges without a textured face | The rim's faces carry no texture vertices. |
 | the run passes one place twice | Two openings touch at a point. Separate them in the source. |
@@ -121,7 +132,7 @@ The usual reasons a closure is left open:
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `keys` | none | KEYs that will drive the model, as a list or the dictionary `loadKeyFolder` returns. |
+| `keys` | none | The KEYs the model's puppet plays, as a list or the dictionary `loadKeyFolder` returns. With none, every seam is closed and no closure is carried. |
 | `geoset` | 0 | The detail level to close. |
 | `height` | 0.12 | First closure height, in mean rim radii. On Red's Trandoshan mercenary (three-row domes on the knee rings, 2026-12-07) 0.12 changed no rest-pose pixel; 0.25 and 0.6 showed through the thigh. |
 | `rows` | 1 | Rows per closure. 1 is a fan and adds one vertex and no texture vertex. 3 is a rounder dome that adds two rows of vertices and four texture vertices per rim edge. |

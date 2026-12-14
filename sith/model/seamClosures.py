@@ -13,7 +13,9 @@ ends, because that needs surface. ``closeSeams`` adds the surface and changes no
 Where the seams are (Coda's method, from her Empire at War players): the open boundary edges of
 every piece are welded in the rest pose, and edges that two pieces both have are a seam between
 them. A seam of fewer than ``minEdges`` edges (3, her number) is left. Pieces that keep their
-rest-pose relation in every KEY given are not a joint and are skipped.
+rest-pose relation in every KEY given are not a joint and are skipped. Give the KEYs the model's
+puppet plays and no others: a KEY made for another skeleton has tracks at node numbers that mean
+something else on this model, and makes a piece that rides on its neighbour look like a joint.
 
 How each piece is closed, on its own side of the seam:
 
@@ -36,8 +38,11 @@ How each piece is closed, on its own side of the seam:
   in ``REST_VIEWS`` and may cover at most ``letPass`` pixels of body, summed over the views.
   Covering the room where the unchanged model showed the room is what a closure is for and is
   never counted. A closure that covers more is moved one step on and the model is built again.
-- A closure that would take its mesh over the engine's limits (``sith.audit.budget``) is left.
-  The longest runs of a piece are closed first, so the short ones are what a full mesh leaves.
+- A closure that would take its mesh over the engine's limits (``sith.audit.budget``) goes to a
+  piece that rides with it instead: one that keeps its rest-pose relation to it in every KEY and
+  has room, such as the overflow piece of a full torso. That piece gets its own copy of the rim.
+  With no such piece the closure is left. The longest runs of a piece are closed first, so the
+  short ones are what a full mesh leaves.
 
 Every closure left open is listed with its reason. The usual ones: the run is shorter than
 ``minEdges``; the mesh is at its limit, so the closure needs a piece split first; or no step
@@ -65,6 +70,7 @@ import argparse
 import copy
 import json
 import math
+from pathlib import Path
 import sys
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -145,18 +151,22 @@ def _pieces(model, geoset: int) -> Tuple[Dict[int, _Piece], List[dict]]:
 
 
 def _openEdges(piece: _Piece) -> List[Tuple[int, int]]:
-    """Directed edges of the piece with a face on one side only, by welded position.
+    """Edges of the piece with a face on one side only, by welded position, each as that face runs it.
 
     Each end is the first vertex stored at its position, so a rim the mesh stores twice is one rim.
+    An edge two faces use is closed whichever way they run it: a closure made earlier closes its rim.
     """
     labels = weldPositions(piece.local, _kPieceWeld)
-    directed = set()
+    uses: Dict[Tuple[int, int], int] = {}
+    directed: Dict[Tuple[int, int], Tuple[int, int]] = {}
     for face in piece.mesh.faces[:piece.faceCount]:
         ids = [int(labels[k]) for k in face.vertexIdxs]
         for a, b in zip(ids, ids[1:] + ids[:1]):
             if a != b:
-                directed.add((a, b))
-    return [(a, b) for a, b in sorted(directed) if (b, a) not in directed]
+                edge = (a, b) if a < b else (b, a)
+                uses[edge] = uses.get(edge, 0) + 1
+                directed[edge] = (a, b)
+    return [directed[edge] for edge in sorted(uses) if uses[edge] == 1]
 
 
 def _seamEdges(pieces: Dict[int, _Piece], carried: np.ndarray, weld: float):
@@ -255,24 +265,27 @@ def stillPairs(model, keys: Iterable, pairs: Iterable[Tuple[int, int]], *, sampl
     more). A pair moves when any term of the second node's frame, seen from the first, differs
     from the rest pose by more than ``tolerance``. With no KEYs every pair is still.
     """
-    still = {tuple(pair) for pair in pairs}
-    if not still:
-        return still
+    pairs = sorted({tuple(pair) for pair in pairs})
+    if not pairs:
+        return set()
+    first = np.array([pair[0] for pair in pairs])
+    second = np.array([pair[1] for pair in pairs])
 
     def relations(frames):
-        return {pair: np.linalg.inv(frames[pair[0]]) @ frames[pair[1]] for pair in still}
+        return np.linalg.inv(frames[first]) @ frames[second]
 
     rest = relations(restPose(model, vertices=False).frames)
+    still = np.ones(len(pairs), dtype=bool)
     for key in keys:
         times = sorted({0.0} | {float(entry.frame) for node in key.nodes for entry in node.keyframes})
         if len(times) > samples:
             times = times[::max(1, len(times) // samples)]
         for time in times:
             now = relations(poseModel(model, (PoseLayer(key, time),), vertices=False).frames)
-            still -= {pair for pair in still if np.abs(now[pair] - rest[pair]).max() > tolerance}
-            if not still:
-                return still
-    return still
+            still &= np.abs(now - rest).max(axis=(1, 2)) <= tolerance
+            if not still.any():
+                return set()
+    return {pair for pair, keeps in zip(pairs, still) if keeps}
 
 
 _directions = None
@@ -474,13 +487,18 @@ def _axisPoint(piece: _Piece, loop: Sequence[int]) -> Optional[np.ndarray]:
 
 
 def _addClosure(piece: _Piece, loop: Sequence[int], *, height: float = 0.0, rows: int = 1, closed: bool = True,
-                apex: Optional[np.ndarray] = None) -> dict:
-    """Close ``loop`` (vertex indices of the piece, in rim order) on the piece's mesh.
+                apex: Optional[np.ndarray] = None, carrier: Optional[_Piece] = None,
+                toCarrier: Optional[np.ndarray] = None) -> dict:
+    """Close ``loop`` (vertex indices of the piece, in rim order) on the piece's mesh, or on ``carrier``'s.
 
     ``height`` is in mean rim radii along the rim's normal, away from the piece when positive.
     ``apex`` is a point in the mesh's own coordinates to run the closure to instead. With
     ``closed`` false the vertices are an open run: the same closure without the face from the last
     vertex back to the first. Raises ``ValueError`` when a rim edge has no textured face.
+
+    With a ``carrier`` the closure goes into that piece's mesh instead: the rim's vertices and the
+    texture vertices it uses are copied there, moved by ``toCarrier`` (the piece's mesh frame seen
+    from the carrier's, 4x4). The piece's own mesh is not changed.
     """
     mesh = piece.mesh
     loop = [int(v) for v in loop]
@@ -533,41 +551,60 @@ def _addClosure(piece: _Piece, loop: Sequence[int], *, height: float = 0.0, rows
     if missing:
         raise ValueError(f'{missing} rim edges without a textured face')
 
-    before = (len(mesh.vertices), len(mesh.uvs), len(mesh.faces))
-    hasNormals = len(mesh.normals) == len(mesh.vertices)
-    hasColours = len(mesh.vertexColors) == len(mesh.vertices)
-    index = [loop]
-    new: List[np.ndarray] = []
-    colours = []
+    target = mesh if carrier is None else carrier.mesh
+    move = np.eye(4) if toCarrier is None else np.asarray(toCarrier, dtype=float)
+    before = (len(target.vertices), len(target.uvs), len(target.faces))
+    hasNormals = len(target.normals) == len(target.vertices)
+    hasColours = len(target.vertexColors) == len(target.vertices)
+    ownNormals = len(mesh.normals) == len(mesh.vertices)
+    ownColours = len(mesh.vertexColors) == len(mesh.vertices)
+    place: Dict[int, np.ndarray] = {}                               # target vertex -> its point in the piece's coordinates
+
+    def addVertex(point, outward, source):
+        """A vertex of the target mesh at ``point`` (piece coordinates), coloured like the piece's vertex ``source``."""
+        target.vertices.append(Vector3f(*map(float, move[:3, :3] @ point + move[:3, 3])))
+        if hasNormals:
+            unit = move[:3, :3] @ (outward / (np.linalg.norm(outward) or 1.0))
+            target.normals.append(Vector3f(*map(float, unit)))
+        if hasColours:
+            target.vertexColors.append(copy.copy(mesh.vertexColors[source] if ownColours else target.vertexColors[0]))
+        place[len(target.vertices) - 1] = np.asarray(point, dtype=float)
+        return len(target.vertices) - 1
+
+    if carrier is None:
+        rim = loop
+        place.update({v: ring[i] for i, v in enumerate(loop)})
+    else:                                                           # the carrier gets its own copy of the rim
+        rim = [addVertex(ring[i], np.array(tuple(mesh.normals[v])) if ownNormals else ring[i] - inside, v)
+               for i, v in enumerate(loop)]
+    index = [rim]
     for k in range(1, rows):
         t = k * math.pi / (2 * rows)
         row = []
         for i in range(count):
             lift = rise * math.sin(t) * normal if up is None else math.sin(t) * up
-            new.append(centre + math.cos(t) * (ring[i] - centre) + lift)
-            colours.append(loop[i])
-            row.append(before[0] + len(new) - 1)
+            point = centre + math.cos(t) * (ring[i] - centre) + lift
+            row.append(addVertex(point, point - inside, loop[i]))
         index.append(row)
-    new.append(centre + rise * normal if up is None else centre + up)
-    colours.append(loop[0])
-    top = before[0] + len(new) - 1
-    for point, source in zip(new, colours):
-        mesh.vertices.append(Vector3f(*map(float, point)))
-        if hasNormals:
-            out = point - inside
-            mesh.normals.append(Vector3f(*map(float, out / np.linalg.norm(out))))
-        if hasColours:
-            mesh.vertexColors.append(copy.copy(mesh.vertexColors[source]))
-
-    def position(k):                                                # a rim vertex, or one of this closure's own
-        return piece.local[k] if k < len(piece.local) else new[k - before[0]]
+    summit = centre + rise * normal if up is None else centre + up
+    top = addVertex(summit, summit - inside, loop[0])
 
     def uv(k):
         return np.array([mesh.uvs[k].x, mesh.uvs[k].y])
 
     def newUv(w):
-        mesh.uvs.append(Vector2f(float(w[0]), float(w[1])))
-        return len(mesh.uvs) - 1
+        target.uvs.append(Vector2f(float(w[0]), float(w[1])))
+        return len(target.uvs) - 1
+
+    copied: Dict[int, int] = {}
+
+    def ownUv(k):
+        """The piece's texture vertex ``k`` in the target mesh: itself, or its copy on a carrier."""
+        if carrier is None:
+            return k
+        if k not in copied:
+            copied[k] = newUv(uv(k))
+        return copied[k]
 
     # How far row k has moved from the rim toward the centre; the texture column narrows alike.
     inward = [1 - math.cos(k * math.pi / (2 * rows)) for k in range(rows)]
@@ -575,14 +612,14 @@ def _addClosure(piece: _Piece, loop: Sequence[int], *, height: float = 0.0, rows
     for i in range(span):
         j = (i + 1) % count
         fi, ua, ub, uc = edgeFace[i]
-        a = [ua] + [newUv(uv(ua) + inward[k] * (uv(uc) - uv(ua))) for k in range(1, rows)]
-        b = [ub] + [newUv(uv(ub) + inward[k] * (uv(uc) - uv(ub))) for k in range(1, rows)]
+        a = [ownUv(ua)] + [newUv(uv(ua) + inward[k] * (uv(uc) - uv(ua))) for k in range(1, rows)]
+        b = [ownUv(ub)] + [newUv(uv(ub) + inward[k] * (uv(uc) - uv(ub))) for k in range(1, rows)]
         for k in range(rows - 1):
             corners.append(((index[k][i], a[k]), (index[k][j], b[k]), (index[k + 1][j], b[k + 1]), fi))
             corners.append(((index[k][i], a[k]), (index[k + 1][j], b[k + 1]), (index[k + 1][i], a[k + 1]), fi))
-        corners.append(((index[rows - 1][i], a[rows - 1]), (index[rows - 1][j], b[rows - 1]), (top, uc), fi))
+        corners.append(((index[rows - 1][i], a[rows - 1]), (index[rows - 1][j], b[rows - 1]), (top, ownUv(uc)), fi))
     for c0, c1, c2, fi in corners:
-        p0, p1, p2 = position(c0[0]), position(c1[0]), position(c2[0])
+        p0, p1, p2 = place[c0[0]], place[c1[0]], place[c2[0]]
         g = np.cross(p1 - p0, p2 - p0)
         length = np.linalg.norm(g)
         if length < 1e-14:
@@ -593,13 +630,14 @@ def _addClosure(piece: _Piece, loop: Sequence[int], *, height: float = 0.0, rows
         face = copy.copy(mesh.faces[fi])
         face.vertexIdxs = [int(c0[0]), int(c1[0]), int(c2[0])]
         face.uvIdxs = [int(c0[1]), int(c1[1]), int(c2[1])]
-        face.normal = Vector3f(*map(float, g / length))
-        mesh.faces.append(face)
-    reach = float(np.linalg.norm(np.array(new), axis=1).max())
+        face.normal = Vector3f(*map(float, move[:3, :3] @ (g / length)))
+        target.faces.append(face)
+    added = np.array([tuple(v) for v in target.vertices[before[0]:]], dtype=float).reshape(-1, 3)
     return {'rim_vertices': count, 'rim_mean_radius': radius,
             'rim_out_of_plane': float(np.abs((ring - centre) @ normal).max()), 'rise': rise,
-            'vertices_added': len(mesh.vertices) - before[0], 'texture_vertices_added': len(mesh.uvs) - before[1],
-            'faces_added': len(mesh.faces) - before[2], 'first_face': before[2], 'reach': reach}
+            'vertices_added': len(target.vertices) - before[0], 'texture_vertices_added': len(target.uvs) - before[1],
+            'faces_added': len(target.faces) - before[2], 'first_face': before[2],
+            'reach': float(np.linalg.norm(added, axis=1).max())}
 
 
 def _closureTriangles(piece: _Piece, carried: np.ndarray, firstFace: int) -> np.ndarray:
@@ -619,11 +657,20 @@ def _shape(kind: str, amount: float) -> str:
     return 'toward the neighbour' if amount > 0 else 'flat' if amount == 0 else 'socket along the rim normal'
 
 
+def _room(mesh, limits, vertices: int, faces: int, textureVertices: int) -> bool:
+    """Whether ``mesh`` can take that many more vertices, faces and texture vertices."""
+    return not limits or (len(mesh.vertices) + vertices <= limits['vertices']
+                          and len(mesh.faces) + faces <= limits['faces']
+                          and len(mesh.uvs) + textureVertices <= limits['texture_vertices'])
+
+
 def _build(model, geoset, carried, scene, weld, height, rows, minEdges, still, limits, start, cache):
     """One pass: a copy of ``model`` with every seam closed at the first step the ray test allows.
 
-    ``start`` maps a closure to the step it begins at (moved on by the rest-pose pixels of an earlier
-    pass); ``cache`` keeps ray results between passes. Returns ``(model, seams, closures, shared)``.
+    ``still`` holds every two pieces that keep their rest-pose relation in the KEYs given: their seam
+    is left alone, and either can carry a closure the other has no room for. ``start`` maps a closure
+    to the step it begins at (moved on by the rest-pose pixels of an earlier pass); ``cache`` keeps
+    ray results between passes. Returns ``(model, seams, closures, shared)``.
     """
     out = copyModel(model)
     pieces, shared = _pieces(out, geoset)
@@ -685,12 +732,26 @@ def _build(model, geoset, carried, scene, weld, height, rows, minEdges, still, l
             if edgeCount < minEdges:
                 record['left_open'] = f'fewer than {minEdges} edges in this run'
                 continue
-            if limits and (len(mesh.vertices) + (rows - 1) * len(loop) + 1 > limits['vertices']
-                           or len(mesh.faces) + (2 * rows - 1) * edgeCount > limits['faces']
-                           or len(mesh.uvs) + 2 * (rows - 1) * edgeCount > limits['texture_vertices']):
-                record['left_open'] = (f"would take the mesh over a limit ({limits['vertices']} vertices, "
-                                       f"{limits['faces']} faces, {limits['texture_vertices']} texture vertices)")
-                continue
+            newVertices = (rows - 1) * len(loop) + 1
+            newFaces = (2 * rows - 1) * edgeCount
+            newUvs = 2 * (rows - 1) * edgeCount
+            carrier = None
+            if not _room(mesh, limits, newVertices, newFaces, newUvs):
+                # The piece's own mesh is full. A piece that rides with it can carry the closure: it needs its own
+                # copy of the rim (and of up to two texture vertices a rim vertex and one an edge).
+                riders = [pieces[j] for j in pieces if j != i and pieces[j].alone and (min(i, j), max(i, j)) in still
+                          and _room(pieces[j].mesh, limits, newVertices + len(loop), newFaces,
+                                    newUvs + 2 * len(loop) + edgeCount)]
+                if not riders:
+                    record['left_open'] = (f"would take the mesh over a limit ({limits['vertices']} vertices, "
+                                           f"{limits['faces']} faces, {limits['texture_vertices']} texture vertices)"
+                                           + ('; no piece that rides with it has room' if still else ''))
+                    continue
+                carrier = max(riders, key=lambda rider: (limits['faces'] - len(rider.mesh.faces), -rider.node))
+                record['mesh'] = carrier.meshIdx
+                record['carried_by'] = {'node': carrier.node, 'name': carrier.name, 'mesh': carrier.meshIdx}
+            target = piece if carrier is None else carrier
+            toCarrier = None if carrier is None else np.linalg.inv(carried[carrier.node]) @ carried[i]
             key = (i, tuple(sorted(loop)))
             record['_key'] = key
             first = start.get(key, 0)
@@ -707,18 +768,23 @@ def _build(model, geoset, carried, scene, weld, height, rows, minEdges, still, l
                 if cacheKey in cache and _raysRefuse(*cache[cacheKey]):
                     tried.append([label, *cache[cacheKey]])
                     continue
-                mark = (len(mesh.vertices), len(mesh.normals), len(mesh.vertexColors), len(mesh.uvs), len(mesh.faces))
+                into = target.mesh
+                mark = (len(into.vertices), len(into.normals), len(into.vertexColors), len(into.uvs), len(into.faces))
                 try:
                     if kind == 'height':
-                        got = _addClosure(piece, loop, height=height * amount, rows=rows, closed=closed)
+                        got = _addClosure(piece, loop, height=height * amount, rows=rows, closed=closed,
+                                          carrier=carrier, toCarrier=toCarrier)
                     else:
                         centre = piece.local[loop].mean(0)
-                        got = _addClosure(piece, loop, rows=rows, closed=closed, apex=centre + amount * (axis - centre))
+                        got = _addClosure(piece, loop, rows=rows, closed=closed, apex=centre + amount * (axis - centre),
+                                          carrier=carrier, toCarrier=toCarrier)
                 except ValueError as exc:
                     record['left_open'] = str(exc)
+                    record.pop('carried_by', None)
+                    record['mesh'] = piece.meshIdx
                     settled = True
                     break
-                tris = _closureTriangles(piece, carried, mark[4])
+                tris = _closureTriangles(target, carried, mark[4])
                 if cacheKey not in cache:
                     cache[cacheKey] = _showsOverSkin(tris, scene, {i, *neighbours})
                 tried.append([label, *cache[cacheKey]])
@@ -731,9 +797,11 @@ def _build(model, geoset, carried, scene, weld, height, rows, minEdges, still, l
                     record['_step'] = number
                     settled = True
                     break
-                del (mesh.vertices[mark[0]:], mesh.normals[mark[1]:], mesh.vertexColors[mark[2]:],
-                     mesh.uvs[mark[3]:], mesh.faces[mark[4]:])
+                del (into.vertices[mark[0]:], into.normals[mark[1]:], into.vertexColors[mark[2]:],
+                     into.uvs[mark[3]:], into.faces[mark[4]:])
             if not settled:
+                record.pop('carried_by', None)
+                record['mesh'] = piece.meshIdx
                 record['left_open'] = 'every step left to try shows over the skin in the rest pose'
                 if closed and len(neighbours) > 1:
                     record['left_open'] += '; tried again neighbour by neighbour'
@@ -781,9 +849,9 @@ def closeSeams(model, keys: Iterable = (), *, geoset: int = 0, height: float = 0
     pose = restPose(model, geoset=geoset, vertices=False)
     carried = pose.meshFrames
     pieces, shared = _pieces(model, geoset)
-    seamPairs = [tuple(row['nodes']) for row in pieceSeams(model, geoset=geoset, weld=weld)]
     keys = list(keys.values()) if isinstance(keys, dict) else list(keys)
-    still = stillPairs(model, keys, seamPairs) if keys else set()
+    alone = sorted(node for node, piece in pieces.items() if piece.alone)
+    still = stillPairs(model, keys, [(a, b) for a in alone for b in alone if a < b]) if keys else set()
 
     body = [piece.world(carried)[piece.tris] for piece in pieces.values() if len(piece.tris)]
     owner = [np.full(len(piece.tris), piece.node) for piece in pieces.values() if len(piece.tris)]
@@ -851,6 +919,7 @@ def main(argv=None) -> int:
     parser.add_argument('output')
     parser.add_argument('--keys', help='folder of the KEYs that drive the model; seams between pieces they never '
                                        'move against each other are left alone')
+    parser.add_argument('--puppet', help="the model's PUP file: only the KEYs it lists are read from --keys")
     parser.add_argument('--geoset', type=int, default=0)
     parser.add_argument('--height', type=float, default=0.12)
     parser.add_argument('--rows', type=int, default=1)
@@ -858,10 +927,25 @@ def main(argv=None) -> int:
     parser.add_argument('--target', default='JKDF2')
     parser.add_argument('--comment', default='Seam closures by sith.model.seamClosures.')
     options = parser.parse_args(argv)
+    if options.puppet and not options.keys:
+        parser.error('--puppet needs --keys')
     model, version = load3do(options.model)
-    keys = loadKeyFolder(options.keys) if options.keys else {}
+    missing = None
+    if options.puppet:
+        # A KEY made for another skeleton has tracks at node numbers that mean something else on this model. Read
+        # only what the puppet plays.
+        from ..audit.slotownership import puppetKeyUses
+        from ..key.keyLoader import loadKey
+        wanted = {Path(name).name for name in puppetKeyUses(Path(options.puppet).read_text(encoding='latin1'))}
+        found = {item.name.casefold(): item for item in Path(options.keys).iterdir() if item.is_file()}
+        keys = {name: loadKey(found[name]) for name in sorted(wanted) if name in found}
+        missing = sorted(wanted - set(found))
+    else:
+        keys = loadKeyFolder(options.keys) if options.keys else {}
     out, report = closeSeams(model, keys, geoset=options.geoset, height=options.height, rows=options.rows,
                              minEdges=options.min_edges, target=options.target)
+    if missing is not None:
+        report['puppet_keys_not_found'] = missing
     if report['status'] != 'unchanged':
         save3do(out, options.output, version, options.comment)
     json.dump(report, sys.stdout, indent=1)

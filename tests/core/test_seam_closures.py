@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Seams between rigid pieces closed on both pieces (no Blender, no game data)."""
+import contextlib
+import io
+import json
 from pathlib import Path
 import math
 import tempfile
@@ -11,10 +14,11 @@ from sith.audit.articulation import auditArticulation
 from sith.audit.budget import auditBudget
 from sith.audit.pose import PoseLayer, poseModel, posedNodeVertices
 from sith.key.key import Key, Keyframe, KeyframeFlag, KeyNode
+from sith.key.keyWriter import saveKey
 from sith.model.model3do import Mesh3do, Mesh3doFace, Mesh3doNode, Model3do, Model3doGeoSet
 from sith.model.model3doLoader import Model3doFileVersion, load3do
 from sith.model.model3doWriter import save3do
-from sith.model.seamClosures import CLOSURE_STEPS, REST_VIEWS, closeSeams, pieceSeams, stillPairs
+from sith.model.seamClosures import CLOSURE_STEPS, REST_VIEWS, closeSeams, main, pieceSeams, stillPairs
 from sith.types import Vector2f, Vector3f, Vector4f
 
 RADIUS = 0.02
@@ -400,6 +404,91 @@ class LeftOpenTests(unittest.TestCase):
             eye, up = np.array([0.3 * RADIUS, 0.2 * RADIUS, 0.4]), np.array([0.0, 0.0, 1.0])
             self.assertFalse(showsSurface(model, frames, eye, up))
             self.assertTrue(showsSurface(out, frames, eye, up))
+
+    def fullThighWithRider(self, riderAt=(0.0, 0.0, 0.0)):
+        """A thigh at its vertex limit, a calf, and a small piece on the thigh's node tree that no KEY moves against it."""
+        thigh = tube(0, 'thigh', 0.0, 0.1, capTop=True, segments=63)                     # 512 vertices
+        calf = tube(1, 'calf', -0.07, 0.03, capBottom=True)
+        rider = tube(2, 'thigh_1', 0.1 - riderAt[2], 0.12 - riderAt[2], capTop=True)     # a cuff above the thigh
+        return assemble([thigh, calf, rider], [('root', -1, -1, (0.0, 0.0, 0.5)), ('thigh', 0, 0, (0.0, 0.0, 0.0)),
+                                               ('calf', 1, 1, (0.0, 0.0, -0.03)), ('thigh_1', 1, 2, riderAt)])
+
+    def test_a_full_piece_hands_its_closure_to_a_piece_that_rides_with_it(self):
+        for riderAt in ((0.0, 0.0, 0.0), (0.0, 0.0, 0.037)):
+            model = self.fullThighWithRider(riderAt)
+            key = bendKey(model, 2)
+            out, report = closeSeams(model, [key])
+            self.assertEqual(report['status'], 'closed')
+            carried = next(c for c in report['closures'] if c['name'] == 'thigh')
+            self.assertEqual(carried['carried_by'], {'node': 3, 'name': 'thigh_1', 'mesh': 2})
+            self.assertEqual((carried['mesh'], carried['faces_added'], carried['vertices_added']), (2, SIDES, SIDES + 1))
+            thigh, calf, rider = out.geosets[0].meshes
+            before = model.geosets[0].meshes
+            self.assertEqual((len(thigh.vertices), len(thigh.faces)), (len(before[0].vertices), len(before[0].faces)))
+            self.assertEqual(len(rider.faces), len(before[2].faces) + SIDES)
+            self.assertEqual(auditBudget(out)['status'], 'within_limits')
+            # The carried closure stands where the thigh's own would: its last vertex on the axis, 0.12 radii under
+            # the thigh's rim, whatever the rider's own origin.
+            frames = poseModel(out, (), vertices=False)
+            world = posedNodeVertices(out, frames.frames)[3][-1]
+            np.testing.assert_allclose(world, [0.0, 0.0, 0.5 - 0.12 * RADIUS], atol=1e-9)
+            self.assertEqual(len(rider.normals), len(rider.vertices))
+            self.assertEqual(len(rider.vertexColors), len(rider.vertices))
+            self.assertTrue(all(max(face.uvIdxs) < len(rider.uvs) for face in rider.faces))
+            # A look up into the thigh's end, from under the part of it the bent calf has left, sees surface now.
+            bent = poseModel(model, (PoseLayer(key, 10.0),), vertices=False).frames
+            eye, up = np.array([0.0, 0.5 * RADIUS, 0.5 - 0.5 * RADIUS]), np.array([0.0, 0.0, 1.0])
+            if showsSurface(model, bent, eye, up):
+                eye[1] = -eye[1]                                                         # the calf swung to this side
+            self.assertFalse(showsSurface(model, bent, eye, up))
+            self.assertTrue(showsSurface(out, bent, eye, up))
+
+    def test_without_a_riding_piece_the_full_mesh_stays_open(self):
+        model = self.fullThighWithRider()
+        report = closeSeams(model)[1]                                                    # no KEYs: nothing is known to ride
+        left = next(c for c in report['closures'] if c['name'] == 'thigh')
+        self.assertTrue(left['left_open'].endswith('texture vertices)'))
+        self.assertNotIn('carried_by', left)
+        # KEYs that move the cuff against the thigh: it does not ride, and the report says no piece had room.
+        report = closeSeams(model, [bendKey(model, 2), bendKey(model, 3, name='cuff.key')])[1]
+        left = next(c for c in report['closures'] if c['name'] == 'thigh')
+        self.assertIn('over a limit', left['left_open'])
+        self.assertNotIn('carried_by', left)
+
+    def test_only_the_puppet_s_keys_decide_what_moves(self):
+        # A KEY the puppet never plays moves the cuff. Read with the others it makes the cuff a joint, and the full
+        # thigh's closure has nowhere to go; read by the puppet's list it is ignored and the cuff carries the closure.
+        model = self.fullThighWithRider()
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / 'keys').mkdir()
+            save3do(model, folder / 'leg.3do', Model3doFileVersion.Version2_1, 'seam closure test')
+            saveKey(bendKey(model, 2, name='bend.key'), folder / 'keys' / 'bend.key', 'seam closure test')
+            saveKey(bendKey(model, 3, name='other.key'), folder / 'keys' / 'other.key', 'seam closure test')
+            (folder / 'leg.pup').write_text('mode=0\nstand bend.key 1 2 3\nwalk absent.key 1 2 3\n', encoding='latin1')
+            results = []
+            for extra in ([], ['--puppet', str(folder / 'leg.pup')]):
+                stream = io.StringIO()
+                with contextlib.redirect_stdout(stream):
+                    code = main([str(folder / 'leg.3do'), str(folder / 'out.3do'),
+                                 '--keys', str(folder / 'keys')] + extra)
+                results.append((code, json.loads(stream.getvalue())))
+            (allCode, allKeys), (pupCode, pupKeys) = results
+            self.assertEqual((allCode, allKeys['status'], allKeys['keys']), (1, 'partly_closed', 2))
+            self.assertEqual((pupCode, pupKeys['status'], pupKeys['keys']), (0, 'closed', 1))
+            self.assertEqual(pupKeys['puppet_keys_not_found'], ['absent.key'])
+            self.assertEqual(sum('carried_by' in c for c in pupKeys['closures']), 1)
+            back, _ = load3do(folder / 'out.3do')
+            self.assertEqual(auditBudget(back)['status'], 'within_limits')
+
+    def test_closing_a_closed_model_again_changes_nothing(self):
+        model = leg()
+        key = bendKey(model, 2)
+        once, first = closeSeams(model, [key])
+        twice, second = closeSeams(once, [key])
+        self.assertEqual((first['status'], second['status'], second['seams'], second['closures']),
+                         ('closed', 'unchanged', [], []))
+        self.assertEqual([len(m.faces) for m in twice.geosets[0].meshes], [len(m.faces) for m in once.geosets[0].meshes])
 
     def test_a_mesh_two_nodes_carry_is_drawn_and_not_closed(self):
         model = leg()
