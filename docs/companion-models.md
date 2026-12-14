@@ -112,6 +112,11 @@ part, partKeys = raiseOrigin(part, partKeys, height)        # the companion too:
 
 Every posed vertex moves by exactly `-height` in the thing's frame (`tests/core/test_actor_stance.py`).
 
+`thingFloorHeight` (`sith.audit.ground`) is the same engine rule read from the model's side: the floor's z in the
+posed frame, standing or crouching. `actorStandHeight` takes its margin from it, and the raised model is the one for
+which `thingFloorHeight(body, 0.08)` is 0, so `auditFloorContact` then measures the feet
+against the floor the engine will hold the actor on.
+
 ## Stretch bands
 
 ```python

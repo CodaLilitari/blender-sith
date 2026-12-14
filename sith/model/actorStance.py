@@ -18,15 +18,28 @@ the difference of the two insert offsets).
 
 Measured on the FoC Droideka NPC (Red, 2026-11-30): template size 0.08, the actor stood 0.085
 above the floor in OpenJKDF2; with the origin raised to 0.085 its feet met the floor.
+
+``sith.audit.ground.thingFloorHeight`` states the same engine rule from the model's side: the
+floor's z in the posed frame, standing or crouching, for a move size the caller supplies. The
+margin is taken from it here, so the rule is written once. ``actorStandHeight`` adds which move
+size an actor has, and ``raiseOrigin`` is the edit that makes ``thingFloorHeight`` of the result
+zero: ``thingFloorHeight(raiseOrigin(model, keys, actorStandHeight(size))[0], size) == 0``.
 """
 import copy
+from types import SimpleNamespace
 from typing import List, Optional, Sequence, Tuple
 
 from sith.types import Vector3f
 
+from ..audit.ground import thingFloorHeight
+
 __all__ = ['kStandMargin', 'actorStandHeight', 'raiseOrigin']
 
-kStandMargin = 0.005  # sithPhysics_GetThingHeight: moveSize + 0.005
+_kAtOrigin = SimpleNamespace(insertOffset=(0.0, 0.0, 0.0))
+
+# sithPhysics_GetThingHeight: moveSize + 0.005. Read from thingFloorHeight: with no insert offset, a
+# thing of move size 0 stands 0.005 above the floor.
+kStandMargin = -thingFloorHeight(_kAtOrigin, 0.0)
 
 
 def actorStandHeight(size: float, insertOffsetZ: float = 0.0, height: float = 0.0, *,
@@ -37,7 +50,7 @@ def actorStandHeight(size: float, insertOffsetZ: float = 0.0, height: float = 0.
     if height:
         return float(height)
     move = size if actor or moveSize is None else moveSize
-    return max(float(insertOffsetZ), float(move) + kStandMargin)
+    return max(float(insertOffsetZ), -thingFloorHeight(_kAtOrigin, move))
 
 
 def raiseOrigin(model, keys: Sequence = (), height: float = 0.0, *, root: int = 0) -> Tuple[object, List]:

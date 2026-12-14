@@ -2,10 +2,12 @@
 """Standing an actor's model on the floor (no Blender, no game data)."""
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
 
+from sith.audit.ground import thingFloorHeight
 from sith.audit.pose import PoseLayer, poseModel, posedNodeVertices
 from sith.key.key import Key, Keyframe, KeyframeFlag, KeyNode
 from sith.key.keyLoader import loadKey
@@ -102,6 +104,16 @@ class StandHeightTests(unittest.TestCase):
         self.assertAlmostEqual(actorStandHeight(0.08, actor=False, moveSize=0.06), 0.06 + kStandMargin)
         self.assertAlmostEqual(actorStandHeight(0.08, actor=False), 0.085)
 
+    def test_agrees_with_the_ground_audit_s_floor_height(self):
+        # thingFloorHeight gives the floor's z in the posed frame: the insert offset minus the height held.
+        self.assertEqual(kStandMargin, 0.005)
+        for size in (0.0, 0.03, 0.065, 0.08, 0.2):
+            for insertZ in (0.0, 0.0372, 0.07, 0.12, 0.5):
+                for height in (0.0, 0.05, 0.3):
+                    model = SimpleNamespace(insertOffset=(0.0, 0.0, insertZ))
+                    self.assertAlmostEqual(insertZ - thingFloorHeight(model, size, height=height),
+                                           actorStandHeight(size, insertZ, height=height), places=12)
+
 
 class RaiseOriginTests(unittest.TestCase):
     def setUp(self):
@@ -131,6 +143,11 @@ class RaiseOriginTests(unittest.TestCase):
             after = thingFrameVertices(model, key, frame)
             for node, v in before.items():
                 np.testing.assert_allclose(after[node], v - [0.0, 0.0, self.height], atol=1e-9)
+
+    def test_the_raised_model_stands_on_the_floor_for_the_ground_audit(self):
+        self.assertAlmostEqual(thingFloorHeight(self.model, 0.08), -self.height)  # as converted: floating
+        model, _ = raiseOrigin(self.model, [self.key], self.height)
+        self.assertEqual(thingFloorHeight(model, 0.08), 0.0)
 
     def test_rejects_a_node_that_is_not_a_root(self):
         with self.assertRaises(ValueError):
