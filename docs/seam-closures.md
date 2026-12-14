@@ -145,8 +145,8 @@ The usual reasons a closure is left open:
 ## Measured
 
 Red's research script (`RED-knee_caps.py --joints=seams`, 2026-12-14) closed two cohorts of
-players built by Coda's converters, with one-row fans at 0.12 radii, against Kyle's 91 KEYs and each
-player's own.
+players built by Coda's converters, with one-row fans at 0.12 radii. It read every stock KEY, 504
+names, with each player's own replacing those of the same name.
 
 | Cohort | Bodies | Closures made | Left open | Faces added |
 | --- | ---: | ---: | ---: | ---: |
@@ -155,6 +155,10 @@ player's own.
 
 Left open on the first cohort: 112 runs under three edges, 52 with no step out of sight, 55 at a mesh
 limit. On the second: 75, 57 and 58.
+
+Judged again by the 62 KEYs the player's puppet plays, 177 of those closures (795 faces, on 16 of
+the 69 bodies) sit on seams between a full piece and its overflow piece, which never open, and 77
+of the 113 left at a mesh limit were on such seams. 36 were on joints.
 
 By Coda's measure a body comes apart when a connected region of 150 pixels or more, other than the
 largest, is on screen (walk, crouch and jump, front and rear, every second frame, back faces culled,
@@ -166,8 +170,8 @@ editions of every candidate beside its parent. Retail was not run. `auditArticul
 went from 11,094 daylight findings to 661 on the first cohort and from 5,390 to 1,526 on the second,
 with no body worse.
 
-This module was then run on the same 69 bodies, with `viewCentre` at the model's origin as in the
-script, and compared with the script's:
+This module as first committed (`ebf44ee`) was then run on the same 69 bodies, with the script's KEYs
+and with `viewCentre` at the model's origin as in the script, and compared with the script's:
 
 - 54 bodies came out the same, face for face.
 - 6 differ in one closure, or two, that covers two or three pixels of body in the rest pose and
@@ -183,8 +187,27 @@ script, and compared with the script's:
 Longest first is a rule, not a proof. At a full mesh no order is right for every body. Split the
 piece.
 
-The module's totals: 1,454 closures and 231 left open on the first cohort, 628 and 212 on the
-second. The records are in Red's delivery of 2026-12-14, not in this repository.
+That run's totals: 1,454 closures and 231 left open on the first cohort, 628 and 212 on the second.
+
+With carried closures and the puppet's KEYs (`2ab9b84`), the 16 bodies above were closed again from
+their parents:
+
+| | Script | This module |
+| --- | ---: | ---: |
+| Closures made | 652 | 492, 20 of them carried |
+| Of those, on seams that never open | 177 | 0 |
+| Faces added | 5,788 | 5,361 |
+| Left open at a mesh limit, on joints | 36 | 6 |
+| Left open, all reasons | 225 | 79 |
+
+The 6 are on one torso that is full and has nothing riding with it. The detached-region sweep gives
+every one of the 16 the verdict it gave the script's body. The rest pose is identical to the
+unchanged body on 11 and differs by 2 or 3 pixels on 5, and no room pixel opened. Room pixels closed
+over the sampled walk rise by half on two bodies whose neck ring is now closed, by 11% on one whose
+waist is, by 2.5% on four, and stay within 2% on the other nine. OpenJKDF2 loaded and drew all 32
+runs.
+
+The records are in Red's deliveries of 2026-12-14, not in this repository.
 
 ## Limits
 

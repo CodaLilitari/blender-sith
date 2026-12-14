@@ -375,7 +375,8 @@ class LeftOpenTests(unittest.TestCase):
         lid = thigh.faces[-1]
         for _ in range(11):                                                              # 508 faces
             again = Mesh3doFace()
-            again.materialIdx, again.vertexIdxs, again.uvIdxs, again.normal = 0, list(lid.vertexIdxs), list(lid.uvIdxs), lid.normal
+            again.materialIdx, again.normal = 0, lid.normal
+            again.vertexIdxs, again.uvIdxs = list(lid.vertexIdxs), list(lid.uvIdxs)
             thigh.faces.append(again)
         calf = tube(1, 'calf', -0.07, 0.03, capBottom=True, skip=(0, 5))
         model = assemble([thigh, calf], [('root', -1, -1, (0.0, 0.0, 0.5)), ('thigh', 0, 0, (0.0, 0.0, 0.0)),

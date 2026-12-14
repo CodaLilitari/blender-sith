@@ -49,11 +49,13 @@ Every closure left open is listed with its reason. The usual ones: the run is sh
 stays out of sight, which happens where the rim is far from flat or the source had two shells
 (a boot under a trouser leg).
 
-Measured (2026-12-14, ``rows`` 1, ``height`` 0.12, Kyle's 91 KEYs and each player's own): Red's
-research script closed 48 Battlefront II players (1,466 closures, 219 left open) and 21 Empire at
-War players (650 and 190). This module gave 54 of those 69 bodies the same faces. The other 15
-differ in closures that sit on the pixel threshold or in which closures still fit a full mesh,
-and measure the same by the detached-region sweep. ``docs/seam-closures.md`` has the numbers.
+Measured (2026-12-14, ``rows`` 1, ``height`` 0.12): Red's research script closed 48 Battlefront II
+players (1,466 closures, 219 left open) and 21 Empire at War players (650 and 190), reading every
+stock KEY. With the same KEYs this module, as first committed, gave 54 of those 69 bodies the same
+faces. With the puppet's KEYs and carried closures, 16 bodies that have overflow pieces were
+closed again: 492 closures where the script made 652, none of them on a seam that never opens,
+and 6 left at a mesh limit where the script left 36 on joints. ``docs/seam-closures.md`` has the
+numbers.
 
 Limits. The closures close each piece's end, not the notch that opens between the two closed
 ends on the outside of a far bend: there the joint still shows a gap, now with surface on both
