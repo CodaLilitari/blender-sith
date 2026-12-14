@@ -36,6 +36,9 @@ Related checks:
 - **Hierarchy links.** `sith.audit.hierarchylinks.auditHierarchyLinks` compares each node's first
   child, next sibling and child count with the parent column; the engine walks the links, editors read
   the parents. See [companion models](../companion-models.md#checks).
+- **Seam closures.** `sith.model.seamClosures.closeSeams` is an edit, not an audit: it closes the open
+  ends of rigid pieces at their seams, the opening the joint-gap audit can miss because every polygon
+  counts as cover there. See [seam closures](../seam-closures.md).
 - **Engine-equivalent posing.** `sith.audit.pose` poses a model with KEYs the way
   `rdPuppet_BuildJointMatrices` does. Every audit that poses a model uses it. Its
   [module docstring](../../sith/audit/pose.py) gives the math and the engine rules.

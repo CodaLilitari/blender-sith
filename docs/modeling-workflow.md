@@ -97,7 +97,8 @@ model. The [audit index](audits/README.md) lists every status.
 | More than 64 animated nodes: body and companion models | `sith.model.companionModel` | `splitCompanions`, `companionCog`, `companionTemplate`, `companionPup` | 6, 8 | [companion models](companion-models.md) |
 | Triangles stretched between bones: blend-node bands | `sith.model.stretchBands` | `stretchFaces`, `bandPolygon`, `fitRigid`, `restFrame`, `halfFrameDrift`, `allocateBands` | 3, 7 | [stretch bands](companion-models.md#stretch-bands) |
 | Softly weighted triangles; KEY frames clear of pitch +-90 | `sith.model.stretchBands` | `weightShares`, `weightBandPolygon`, `eulerSafeRotation`, `cubeTurns` | 3, 7 | [weighted sources](companion-models.md#weighted-sources) |
-| Parts past 512 vertices or faces per mesh | `sith.model.meshLimits` | `chunkTriangles`, `kMaxMeshVertices`, `kMaxMeshFaces` | 3, 6 | [mesh limits](companion-models.md#mesh-limits) |
+| Parts past 512 vertices, 768 texture vertices or 512 faces per mesh | `sith.model.meshLimits` | `chunkTriangles`, `kMaxMeshVertices`, `kMaxMeshTextureVertices`, `kMaxMeshFaces` | 3, 6 | [mesh limits](companion-models.md#mesh-limits) |
+| Open ends at the seams between rigid pieces | `sith.model.seamClosures` | `closeSeams`, `pieceSeams`, `stillPairs` or `python -m sith.model.seamClosures` | 4 | [seam closures](seam-closures.md) |
 | Unity (Mecanim) clips as tracks | `sith.key.unityClip` | `ClipCurves`, `bindingLayout`, `pathHash`, `sampleTransformChannels` | 2, 7 | [Unity clips](unity-clips.md) |
 
 In the Blender 3DO export dialog the export options are **Detail Levels**, **Fail Over Retail

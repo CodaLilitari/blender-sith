@@ -35,6 +35,7 @@ behind those options and the transformations performed by the add-on.
 | Which audit finds which fault, and what do its statuses mean? | [Audit reference](audits/README.md) |
 | How do I animate more than 64 nodes, or a triangle stretched between bones? | [Companion models and stretch bands](companion-models.md) |
 | How do I read a Unity (Mecanim) animation clip without Unity? | [Unity clips](unity-clips.md) |
+| Why does a seated limb look detached in a far bend, and how do I close its ends? | [Seam closures](seam-closures.md) |
 | How should an AI agent work with the fork? | [Agent guide](agents.md), then [agent and CLI usage](agent-use.md) and the [MCP companion](MCP.md) |
 | How do I run the model tests or build the fork? | [Agent and CLI usage](agent-use.md) and [package build instructions](building.md) |
 | How is compatibility checked? | [Tests](../tests/README.md) and [asset verification](../tests/batch/README.md) |
