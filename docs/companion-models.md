@@ -173,9 +173,13 @@ parents first: a child's track is relative to its parent's frame.
 
 ### Mesh limits
 
-`rdModel3_Load` refuses a mesh past 512 vertices or 512 faces. `chunkTriangles` (`sith.model.meshLimits`) splits a
-part along its main axis. The extra chunks ride on overflow nodes, children of the part's node with the same frame
-and an identity track.
+`rdModel3_Load` refuses a mesh past 512 vertices, 768 texture vertices or 512 faces; `sith.audit.budget` holds the
+numbers and `sith.model.meshLimits` reads them from it. `chunkTriangles` splits a part along its main axis. The
+extra chunks ride on overflow nodes, children of the part's node with the same frame and an identity track.
+
+Pass `textureKeys` (each corner's UV pair, say) to have texture vertices counted as well. A mesh stores one texture
+vertex per distinct UV pair, so a part cut along many UV seams can pass 768 while its vertices and faces fit.
+Without `textureKeys` the split does not see that; `auditBudget` on the finished part does.
 
 ## Checks
 
