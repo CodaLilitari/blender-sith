@@ -22,6 +22,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from sith.motion_routes import MAX_COG, inspect_routes
+from mcp_server import characters
 
 VERSION = "1.3.0"
 MAX_INPUT = 64 * 1024 * 1024
@@ -150,7 +151,8 @@ def file_names(name, values):
 
 class Service:
     def __init__(self, config):
-        allowed = {"addon", "blender", "python", "bpy_site", "read_roots", "job_root", "timeout", "threads"}
+        allowed = {"addon", "blender", "python", "bpy_site", "read_roots", "job_root", "timeout", "threads",
+                   "character_roots", "character_job_root"}
         if not isinstance(config, dict) or set(config) - allowed:
             raise ValueError("Unknown configuration fields")
         if bool(config.get("blender")) == bool(config.get("python")):
@@ -168,14 +170,16 @@ class Service:
         if not isinstance(roots, list) or not roots:
             raise ValueError("Configure at least one explicit read root")
         self.read_roots = tuple(checked_path(p, directory=True) for p in roots)
-        self.job_root = checked_path(config.get("job_root"), directory=True, exists=False)
-        for candidate in (self.job_root, *self.job_root.parents):
-            if os.path.lexists(candidate / ".git"):
-                raise ValueError("Job root must be outside every Git checkout")
-        if any(self.job_root == p or p in self.job_root.parents for p in (ROOT, self.addon)):
-            raise ValueError("Job root must be outside source directories")
-        if any(self.job_root == p or self.job_root in p.parents for p in (ROOT, self.addon)):
-            raise ValueError("Job root must not contain source directories")
+        trusted = config.get("character_roots", [])
+        if not isinstance(trusted, list):
+            raise ValueError("character_roots must list trusted local character directories")
+        self.character_roots = tuple(checked_path(p, directory=True) for p in trusted)
+        self.job_root = self._job_root(config.get("job_root"))
+        self.character_job_root = self.job_root
+        if "character_job_root" in config:
+            if not self.character_roots:
+                raise ValueError("character_job_root requires character_roots")
+            self.character_job_root = self._job_root(config["character_job_root"])
         self.timeout = config.get("timeout", 120)
         self.threads = config.get("threads", 2)
         if type(self.timeout) not in (int, float) or not math.isfinite(self.timeout) or not 1 <= self.timeout <= 1800:
@@ -183,7 +187,19 @@ class Service:
         if type(self.threads) is not int or not 1 <= self.threads <= 64:
             raise ValueError("threads must be between 1 and 64")
         self.job_root.mkdir(parents=True, exist_ok=True)
+        self.character_job_root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
+
+    def _job_root(self, value):
+        root = checked_path(value, directory=True, exists=False)
+        for candidate in (root, *root.parents):
+            if os.path.lexists(candidate / ".git"):
+                raise ValueError("Job root must be outside every Git checkout")
+        if any(root == p or p in root.parents for p in (ROOT, self.addon)):
+            raise ValueError("Job root must be outside source directories")
+        if any(root == p or root in p.parents for p in (ROOT, self.addon)):
+            raise ValueError("Job root must not contain source directories")
+        return root
 
     def source(self, value, extension=".3do", *, limit=None):
         path = checked_path(value)
@@ -195,6 +211,30 @@ class Service:
             mib = 64 if limit is None else limit // (1024 * 1024)
             raise ValueError(f"Input exceeds the {mib} MiB limit")
         return path
+
+    def character_path(self, value):
+        path = checked_path(value)
+        if not any(path.is_relative_to(root) for root in self.character_roots):
+            raise ValueError("Character is outside configured character_roots")
+        if not 0 < path.stat().st_size <= MAX_INPUT:
+            raise ValueError("Character inputs must be nonempty and at most 64 MiB")
+        return path
+
+    @staticmethod
+    def character_digest(path):
+        with checked_path(str(path)).open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    @staticmethod
+    def character_report(path):
+        return bounded_json(checked_path(str(path)))
+
+    @staticmethod
+    def character_output(job, name):
+        path = checked_path(str(job / name))
+        if path.parent != job or not 0 < path.stat().st_size <= MAX_JOB_INPUT:
+            raise ValueError("Invalid character output size or path")
+        return {"file": name, "bytes": path.stat().st_size, "sha256": Service.character_digest(path)}
 
     def motion_routes(self, path, member=None):
         ext = Path(path).suffix.lower()
@@ -290,11 +330,12 @@ class Service:
         if not self.lock.acquire(blocking=False):
             raise RuntimeError("Another job is running; retry after it completes")
         try:
-            checked_path(str(self.job_root), directory=True)
-            for parent in (self.job_root, *self.job_root.parents):
+            root = self.character_job_root if operation in characters.TOOLS else self.job_root
+            checked_path(str(root), directory=True)
+            for parent in (root, *root.parents):
                 if os.path.lexists(parent / ".git"):
                     raise ValueError("Job root acquired a Git ancestor")
-            path = self.job_root / (operation + "-" + uuid.uuid4().hex)
+            path = root / (operation + "-" + uuid.uuid4().hex)
             path.mkdir(exist_ok=False)
             yield path
         finally:
@@ -307,7 +348,9 @@ class Service:
                 "input_limit_bytes": MAX_INPUT, "key_folder_limits": {"files": MAX_KEY_FILES, "bytes": MAX_KEY_BYTES},
                 "job_input_limit_bytes": MAX_JOB_INPUT, "report_limit_bytes": MAX_REPORT,
                 "tools": ["server_info", "inspect_motion_routes", "inspect_3do", "audit_model_key", "convert_3do_to_blend", "run_regression", "build_extension",
-                          *AUDIT_TOOLS],
+                          *AUDIT_TOOLS, *(characters.TOOLS if self.character_roots else ())],
+                "character_roots": [str(p) for p in self.character_roots],
+                "character_job_root": str(self.character_job_root) if self.character_roots else None,
                 "limits": ["Local trusted-user service, not an OS sandbox", "No interactive session or arbitrary Python tool",
                            "Geometry-only import: no implicit MAT/CMP reads; JK 2.1 UV normalization needs texture dimensions",
                            "No game-runtime compatibility claim",
@@ -716,7 +759,7 @@ class Service:
 def create_server(service):
     from mcp.server import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
-    server = MCPServer("blender-sith", version=VERSION, instructions="Operate only on explicitly authorized inputs. Outputs are new jobs. Inspect status, receipts and limitations before claiming success. An audit's status passed means the audit ran; its verdict is in audit.<section>.status, and a count is a lead to look at, not a verdict.")
+    server = MCPServer("blender-sith", version=VERSION, instructions="Operate only on explicitly authorized inputs. Outputs are new jobs. Inspect status, receipts and limitations before claiming success. An audit's status passed means the audit ran; its verdict is in audit.<section>.status, character jobs report their verdict in character.status, and a count is a lead to look at, not a verdict.")
 
     def invoke(fn, *args):
         try:
@@ -809,6 +852,8 @@ def create_server(service):
         return invoke(service.reseat_keys, model_path, key_dir, keys, stand_key, stand_frame, rest_seats,
                       waist_tuck, waist_lift, check)
 
+    if service.character_roots:
+        characters.register(server, service, invoke)
     return server
 
 
