@@ -6,7 +6,7 @@ stage, the rules to keep, how to read each report and how to report results. The
 runtimes and launchers are in [agent usage](agent-use.md). The MCP setup is in [MCP](MCP.md). The
 real faults behind each check are in the [modeling workflow](modeling-workflow.md).
 
-Blender Sith (Coda) 1.3.0 includes these audits, the reseat pass and the export options used here. Use the [matching tagged source](https://github.com/CodaLilitari/blender-sith/tree/v1.3.0-coda.1) for the optional MCP companion.
+This guide covers the current source revision. Use the companion from the same checkout for the full set of audits. For the 1.3.0 release, use its [matching tagged source](https://github.com/CodaLilitari/blender-sith/tree/v1.3.0-coda.1) and the smaller tool set documented there.
 
 ## Rules
 
@@ -191,12 +191,13 @@ its options and report fields.
 
 ## MCP tools
 
-The optional MCP companion provides 17 default tools. It uses allowlisted inputs and reads
+The optional MCP companion provides 18 default tools in this source revision. It uses allowlisted inputs and reads
 large GOBs in place. Configuring character roots adds [seven character tools](character-tools.md).
 
 | Tool | Use |
 | --- | --- |
 | `server_info` | Configured roots, limits and tools. Launches nothing. |
+| `audit_motion` | Measure layered body contact and rotation during KEY transitions. |
 | `inspect_motion_routes` | Find animation calls and layers in loose or packed COG scripts. |
 | `inspect_3do` | Counts of one 3DO by geoset, with triangles, quads and n-gons. |
 | `audit_model_key` | One 3DO against one KEY: the slot each track addresses. |

@@ -145,6 +145,10 @@ async def check(config_path, evidence):
          {"model_path": str(model), "key_dir": str(late), "step": 1.0, "to_end": True}, {"seat_offsets": "off_seat"}),
         ("ground", "audit_ground", {"model_path": str(model), "key_dir": str(keys), "keys": ["sink.key", "still.key"],
                                     "floor": "rest"}, {"ground": "review"}),
+        ("motion", "audit_motion", {"model_path": str(model), "key_dir": str(keys), "keys": ["still.key"],
+                                    "settings": {"operation": "body", "frames": [0], "pairs": [[1,0]], "samples": 8,
+                                                 "layers": [{"key":"still.key"}], "limits":{"depthAboveStand":1}}},
+         {"motion": "within_limits"}),
         ("lint", "lint_keys", {"key_dir": str(keys), "model_path": str(model)}, {"lint": "incompatible"}),
         ("track_slots", "audit_track_slots", {"characters": [
             {"name": "First", "model_path": str(model), "key_dir": str(keys), "keys": ["lift.key"]},
@@ -163,7 +167,7 @@ async def check(config_path, evidence):
     async with Client(params) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
         missing = {"audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys",
-                   "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions"} - tools
+                   "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions", "audit_motion"} - tools
         if missing:
             raise AssertionError(f"Missing audit tools: {sorted(missing)}")
         for label, tool, arguments, expected in cases:

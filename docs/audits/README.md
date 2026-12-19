@@ -11,6 +11,8 @@ For the order in which to run them while building a character, read the
 
 ## The audits
 
+For contact during layered playback and rotation during crossfades, see [Check and author character motion](motion.md). The same command can generate bridge KEYs, change Euler forms and solve arm clearance across compatible characters.
+
 | Page | What it checks | Python | MCP tool | Blender |
 | --- | --- | --- | --- | --- |
 | [Retail budget and detail levels](budget.md) | Vertices, texture vertices and faces per mesh, corners per face, geosets and nodes against the retail JKDF2/MOTS loader. Writes up to four identical geosets. | `auditBudget`, `budgetWarnings`, `setDetailLevels` | `audit_budget` | **Check Retail Limits**; 3DO export **Detail Levels** and **Fail Over Retail Limits** |
