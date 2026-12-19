@@ -1,6 +1,8 @@
 # Blender-Sith MCP companion
 
-This optional local stdio server gives an MCP-capable agent 13 structured tools: six general tools (server information, inspection, the KEY binding audit, conversion, regression and packaging), six model and KEY [audit tools](#audit-tools) and the KEY reseat pass. It uses the official Python MCP SDK and runs each job as a fresh process in the configured runtime: background Blender, or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
+This optional local stdio server can trace COG animation calls, inspect and convert models, check KEY binding, run the [asset audits](#audit-tools), reseat KEYs, run regressions and package the extension. It uses the official Python MCP SDK. Blender jobs run in a fresh process using background Blender or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
+
+The companion offers 17 tools by default. Adding explicit `character_roots` enables [seven character tools](character-tools.md) for local FBX and packed Blender rigs, including expression checks, mesh contact tests, matched stills and MP4 playback. Character inputs have their own allowlist.
 
 The 1.3.0 companion includes the audit tools and `reseat_keys`. Point the `addon` setting at the matching 1.3.0 extension or source as described below.
 
@@ -9,6 +11,7 @@ For general scene interaction, use this format-specific companion alongside the 
 | Tool | Behavior |
 | --- | --- |
 | `server_info` | Read configured roots, resource limits and supported operations without launching Blender. |
+| `inspect_motion_routes(path, member=None)` | Read animation call sites in one COG directly from source. Reports line, enclosing label, argument, and layer for `PlayKey`, `jkPlayPOVKey`, and `PlayMode`. Indexed and runtime arguments retain their expressions. |
 | `inspect_3do(path)` | Parse one allowlisted 3DO and return format version, geoset/mesh/vertex/face/hierarchy counts, and up to 100 material names. The first 32 geosets also report native triangles, quads, n-gons and triangle equivalents. It does not load referenced files. |
 | `audit_model_key(model_path, key_path, key_target)` | Compare a 3DO hierarchy with one text KEY. Return track-index/name discrepancies, source and skipped marker counts, JKDF2 or MOTS KEY export-limit findings and hashes of both inputs. |
 | `convert_3do_to_blend(path)` | Import geoset zero into a new `.blend` in a unique job directory. Geometry and placeholder materials only; no texture/palette lookup. JK 2.1 UV coordinates remain unnormalized without texture dimensions. |
@@ -26,6 +29,10 @@ For general scene interaction, use this format-specific companion alongside the 
 | `reseat_keys(model_path, key_dir, ...)` | Reseat the KEYs of a folder for one 3DO. Writes reseated copies of the KEYs that change, only inside the job directory. |
 
 The `addon` setting selects the source for parsing, conversion, regression, packaging and the audits. Packaging requires `sith/blender_manifest.toml` and a top-level `LICENSE` in that checkout. Use matching source for the binding API, the geometry-only import option and the audit modules: an add-on without them gives `process_failed` with a diagnostic.
+
+### Trace motion before capturing gameplay
+
+From the source checkout run `python -m sith.motion_routes weapon.gob --member cog/weapon.cog`. A loose `.cog` works with the same command. The companion accepts the same two inputs under its configured read roots. For a first-person change, inspect the `pov_key` calls, then compare them with `thing_key` and `puppet_mode` in the relevant handler and its callees. The report gives the SHA-256 of the COG bytes. A declared default can be overridden at runtime. Confirm the selected move, the target of a thing KEY, and visible trails separately in the game. One invocation reads one script and does not follow other COGs or PUPs. Limits are 1 MiB per COG, 256 declarations and 256 call sites. The companion accepts GOB/GOO archives up to 512 MiB.
 
 ## Will this KEY animate the intended joint?
 
@@ -223,7 +230,7 @@ Start it through your host after reviewing the configured roots. There is no def
 
 ## Scope and failure handling
 
-Inputs must be regular `.3do` files (and named `.key` files, or for the audit tools a KEY folder) beneath an explicit read root, no larger than 64 MiB each. Relative paths, parent traversal and symlink/junction routes are rejected. A job snapshots only its named inputs into a unique external directory before parsing. Geometry-only conversion passes `loadExternalMaterials=False` to the public importer. Interactive imports retain material discovery by default. Outputs never replace the input; `reseat_keys` writes only into its job's `reseated` folder. Source/add-on hashes are checked after model and audit operations, and the regression launcher verifies its own report and source hashes.
+Native model inputs must be regular `.3do` files (and named `.key` files, or for the audit tools a KEY folder) beneath an explicit read root, no larger than 64 MiB each. Relative paths, parent traversal and symlink/junction routes are rejected. A job snapshots only its named inputs into a unique external directory before parsing. Geometry-only conversion passes `loadExternalMaterials=False` to the public importer. Interactive imports retain material discovery by default. Outputs never replace the input; `reseat_keys` writes only into its job's `reseated` folder. Source/add-on hashes are checked after model and audit operations, and the regression launcher verifies its own report and source hashes.
 
 Jobs are serialized per server; a concurrent request returns an error instead of launching a second Blender. The configured deadline terminates the owned subprocess tree. Blender preferences are isolated, user Python injection/optimization variables are removed, and thread counts default to two. Each outer stdout/stderr log retains at most 1 MiB; structured child reports are limited to 256 KiB. Keep job directories as receipts or remove completed ones yourself; there is no automatic deletion tool or retention policy. Regression creates its own detailed logs inside its result directory.
 
@@ -231,7 +238,7 @@ Controlled Blender CLI invocations (model worker, audit worker, regression launc
 
 Tool results contain a `status`. Only `passed` means the requested operation completed and its report was accepted. A process exit of zero alone is insufficient. The result includes a job directory for logs, input/output hashes where relevant, and bounded structured results. Logs and local receipts may contain input names and absolute local paths; review before publishing them.
 
-This is a local trusted-user service, **not an OS security sandbox**. The configured runtime, add-on, companion source and writable job directory must remain trusted and unchanged by other users during a call. Filesystem checks are not a defense against a hostile user racing filesystem changes. Blender/parsers execute with the server user's permissions; there is no hard memory or disk quota. Cancelled host requests may finish their bounded job before returning. The service exposes no arbitrary Python, shell, scene-editing, network, publishing, blend-file loading or deletion tool.
+This is a local trusted-user service, **not an OS security sandbox**. The configured runtime, add-on, companion source and writable job directory must remain trusted and unchanged by other users during a call. Filesystem checks are not a defense against a hostile user racing filesystem changes. Blender/parsers execute with the server user's permissions; there is no hard memory or disk quota. Cancelled host requests may finish their bounded job before returning. The service exposes no arbitrary Python, shell, interactive scene-editing, network, publishing or deletion tool. Opt-in character jobs append objects from trusted packed Blender files into an empty background scene. They can also import FBX files. Keep these roots small and private. Blender can resolve dependencies during loading, before validation finishes.
 
 Geometry-only conversion is a useful starting point, not a textured round trip or retail-game acceptance test. It inherits the upstream importer restriction to geoset zero, and it does not normalize JK 2.1 UVs using absent texture sizes. `inspect_3do` summarizes all parsed geosets. Validation evidence for Windows/Linux and macOS limitations belongs in the release build notes.
 
@@ -246,7 +253,7 @@ Run `python -B -m unittest discover -s tests -p test_mcp_server.py -v` with `TEM
   --evidence /srv/blender-sith-smoke.json
 ```
 
-This checks that the catalog holds exactly the 16 tools, exercises inspection, `audit_budget` and conversion, independently verifies the produced blend hash, runs the regressions, builds an extension and verifies traversal rejection. It requires an authorized valid synthetic 3DO and creates new jobs. Its evidence file must be new and outside Git. Keep its absolute-path-bearing evidence local or sanitize it before publication.
+This checks that the catalog holds the expected tools, exercises inspection, `audit_budget` and conversion, independently verifies the produced blend hash, runs the regressions, builds an extension and verifies traversal rejection. It requires an authorized valid synthetic 3DO and creates new jobs. Its evidence file must be new and outside Git. Keep its absolute-path-bearing evidence local or sanitize it before publication.
 
 Exercise the paired-file audit separately with the same SDK environment and config:
 

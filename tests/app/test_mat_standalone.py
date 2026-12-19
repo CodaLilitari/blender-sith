@@ -315,11 +315,12 @@ class StandaloneMatTests(SceneTestCase):
         self.assertFalse(props['check_existing'].default)
         for target, encoding in (('SITH', 'RGBA32'), ('SITH', 'INDEXED'), ('GRIM', 'INDEXED')):
             layout = mock.Mock()
-            owner = SimpleNamespace(layout=layout, target=target, encoding=encoding)
+            owner = SimpleNamespace(layout=layout, target=target, encoding=encoding, generate_mipmaps=True)
             app.ExportMat.draw(owner, None)
             names = [call.args[1] for call in layout.mock_calls if call[0].endswith('prop')]
             self.assertEqual('cmp_file' in names, encoding == 'INDEXED')
             self.assertEqual('generate_mipmaps' in names, target != 'GRIM')
+            self.assertEqual('max_mips' in names, target != 'GRIM')
             self.assertEqual(layout.row.return_value.enabled, target != 'GRIM')
         owner = self.owner()
         owner.target = 'GRIM'

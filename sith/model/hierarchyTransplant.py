@@ -240,8 +240,9 @@ def transplantHierarchy(
 
     # Map reference slot -> (target_node_idx_or_None, target_mesh_idx)
     assignments: Dict[int, Tuple[Optional[int], int]] = {}
-    used_target_nodes = set()
-    used_target_meshes = set()
+    # Earlier automatic matches cannot claim a source reserved by a later explicit slot.
+    used_target_nodes = {src[0] for src in explicit.values() if src and src[0] is not None}
+    used_target_meshes = {src[1] for src in explicit.values() if src}
     ref_slot_by_tgt_node: Dict[int, int] = {}
 
     for rslot, rnode in enumerate(ref_nodes):
@@ -250,9 +251,7 @@ def transplantHierarchy(
             if resolved is not None:
                 assignments[rslot] = resolved
                 if resolved[0] is not None:
-                    used_target_nodes.add(resolved[0])
                     ref_slot_by_tgt_node.setdefault(resolved[0], rslot)
-                used_target_meshes.add(resolved[1])
             continue
         # Auto-match: exact/prefix-stripped node name, then mesh name.
         candidates = [idx for idx in tgt_by_name.get(rnode.name.casefold(), ())
@@ -294,12 +293,6 @@ def transplantHierarchy(
         node.rotation = Vector3f(*rnode.rotation)
         node.pivot = Vector3f(*rnode.pivot)
         out_nodes.append(node)
-
-    # Account for INSERT OFFSET difference when preserving world geometry.
-    insert_shift = np.eye(4, dtype=np.float64)
-    if copyInsertOffset:
-        # restPose() includes T(insertOffset), so inv(M_ref) @ M_tgt already accounts for both insert offsets!
-        pass
 
     # 4. Optionally append unmatched mesh-bearing target nodes, guarding slot 18.
     extra_nodes_added = []
@@ -527,7 +520,23 @@ def applyHierarchyTransplantToBlender(
     if mapping:
         for rk, tv in mapping.items():
             rslot = _resolve_ref_key(ref_model, rk)
-            explicit[rslot] = tv
+            if rslot in explicit:
+                raise ValueError(f'Reference slot {rslot} is mapped more than once')
+            if tv is None:
+                explicit[rslot] = None
+                continue
+            if isinstance(tv, int) and not isinstance(tv, bool):
+                matches = [o for o in target_objs if o.sith_model3do_hnode_idx == tv]
+                if len(matches) != 1:
+                    raise ValueError(f'Expected one Blender mesh at target slot {tv}, found {len(matches)}')
+                chosen = matches[0]
+            else:
+                chosen = by_name.get(str(tv).casefold())
+                if chosen is None:
+                    raise ValueError(f'No Blender mesh object matched target {tv!r} for reference slot {rslot}')
+            if chosen in explicit.values():
+                raise ValueError(f'Blender object {chosen.name!r} is mapped more than once')
+            explicit[rslot] = chosen
 
     wrapper = targetRoot
     if wrapper.type != 'EMPTY':
@@ -538,15 +547,11 @@ def applyHierarchyTransplantToBlender(
 
     slot_objs = {}
     matched = []
-    used = set()
+    used = {obj for obj in explicit.values() if obj is not None}
     for rslot, rnode in enumerate(ref_model.meshHierarchy):
         chosen = None
         if rslot in explicit:
-            spec = explicit[rslot]
-            if spec is not None:
-                chosen = by_name.get(str(spec).casefold())
-                if chosen is None:
-                    raise ValueError(f'No Blender mesh object matched target {spec!r} for reference slot {rslot}')
+            chosen = explicit[rslot]
         else:
             cand = by_name.get(rnode.name.casefold())
             if cand is not None and cand not in used:
@@ -612,6 +617,10 @@ def main(argv=None):
         mapping = json.loads(args.mapping) if args.mapping else None
         if mapping is not None and not isinstance(mapping, dict):
             raise ValueError('--mapping must decode to a JSON object')
+        if mapping is not None:
+            # JSON object keys are always strings. Recognize canonical slot numbers.
+            mapping = {(int(k) if k.isascii() and k.isdecimal() and k == str(int(k)) else k): v
+                       for k, v in mapping.items()}
         with redirect_stdout(sys.stderr):
             report = transplantHierarchyFiles(
                 args.target, args.reference, args.output, mapping=mapping,

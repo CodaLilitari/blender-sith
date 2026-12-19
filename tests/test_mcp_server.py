@@ -221,12 +221,23 @@ class ServiceTests(unittest.TestCase):
     def test_info_does_not_launch_runtime(self):
         info = self.service.info()
         self.assertEqual(info["transport"], "stdio")
-        self.assertEqual(len(info["tools"]), 16)
+        self.assertEqual(len(info["tools"]), 17)
+        self.assertIn("inspect_motion_routes", info["tools"])
         self.assertTrue(set(server.AUDIT_TOOLS) <= set(info["tools"]))
         self.assertIn("No game-runtime compatibility claim", info["limits"])
         self.assertTrue(any("human or a game test" in line for line in info["limits"]))
         self.assertEqual(info["key_folder_limits"], {"files": 512, "bytes": 64 * 1024 * 1024})
         self.assertFalse(list((self.root / "jobs").iterdir()))
+
+    def test_motion_routes_uses_allowlist_and_needs_no_runtime_job(self):
+        script = self.read / "routing.cog"
+        script.write_text("symbols\nend\ncode\nfire:\nPlayMode(p, 12);\nend\n")
+        self.assertEqual(self.service.motion_routes(str(script))["layer_counts"], {"puppet_mode": 1})
+        outside = self.root / "outside.cog"
+        outside.write_bytes(script.read_bytes())
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.service.motion_routes(str(outside))
+        self.assertFalse(list(self.service.job_root.iterdir()))
 
     def test_allowlist_accepts_exact_input(self):
         self.assertEqual(self.service.source(str(self.input)), self.input)
@@ -1072,8 +1083,10 @@ class AuditJobTests(unittest.TestCase):
 
     def test_audit_mats_and_audit_editions_through_mcp_service(self):
         import numpy as np
-        from sith.material.cmp import ColorMap
-        from sith.material.matWriter import MatCel, encodeMat, encodeSkyMat
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from sith.material.cmp import ColorMap
+            from sith.material.matWriter import MatCel, encodeMat, encodeSkyMat
 
         cmp = ColorMap()
         cmp.palette = [(i, i, i) for i in range(256)]
@@ -1105,6 +1118,14 @@ class AuditJobTests(unittest.TestCase):
         self.assertEqual(audit["materials"]["issue_counts"]["excess_mips"], 1)
         self.assertEqual(audit["materials"]["issue_counts"]["rgb565_pink_grey"], 1)
         self.assertEqual(audit["materials"]["issue_counts"]["sky_multiple_mips"], 1)
+
+        # Directory enumeration must not revisit a loose MAT copied for the same job.
+        loose = self.read / "sky_ok.mat"
+        loose.write_bytes(sky_bad)
+        mixed, _ = self.assertPassed(self.service.audit_mats(
+            mat_dir=str(mats_dir), mat_paths=[str(loose)], sky_mats=["sky_ok.mat"]))
+        self.assertEqual(mixed["materials"]["materials_checked"], 6)
+        self.assertEqual(mixed["materials"]["issue_counts"]["sky_multiple_mips"], 1)
 
         # Paired 8-bit and 16-bit GOB editions through audit_editions.
         opaque_px = np.full((16, 16, 4), (70 / 255, 70 / 255, 70 / 255, 1.0))

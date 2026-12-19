@@ -178,6 +178,14 @@ class HierarchyTransplantTests(unittest.TestCase):
             self.assertGreaterEqual(out_mesh_idx, 0)
             np.testing.assert_allclose(out_pose.vertices[out_mesh_idx], tgt_pose.vertices[tgt_mesh_idx], atol=1e-6)
 
+    def test_later_explicit_slot_takes_precedence_over_automatic_match(self):
+        ref = _kyle_like_18_reference()
+        out, _ = transplantHierarchy(ref, ref, mapping={'k_torso': 'k_hip'})
+        self.assertEqual(out.meshHierarchy[2].meshIdx, -1)
+        torso = out.meshHierarchy[3]
+        self.assertGreaterEqual(torso.meshIdx, 0)
+        self.assertEqual(out.geosets[0].meshes[torso.meshIdx].name, 'k_hip')
+
     def test_explicit_mapping_and_raw_geometry_mode(self):
         ref = _kyle_like_18_reference()
         F, T = Mesh3doNodeFlags.Nothing, Mesh3doNodeType.Nothing
@@ -276,7 +284,7 @@ class HierarchyTransplantTests(unittest.TestCase):
             save3do(target, tgt_path, Model3doFileVersion.Version2_1, 'tgt')
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = cli_main([str(tgt_path), str(ref_path), str(out_path)])
+                rc = cli_main([str(tgt_path), str(ref_path), str(out_path), '--mapping', '{"3": "k_torso"}'])
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload['status'], 'clear')

@@ -191,12 +191,13 @@ its options and report fields.
 
 ## MCP tools
 
-The optional MCP companion runs each audit as a bounded job on copies of allowlisted files. Its
-16 tools:
+The optional MCP companion provides 17 default tools. It uses allowlisted inputs and reads
+large GOBs in place. Configuring character roots adds [seven character tools](character-tools.md).
 
 | Tool | Use |
 | --- | --- |
 | `server_info` | Configured roots, limits and tools. Launches nothing. |
+| `inspect_motion_routes` | Find animation calls and layers in loose or packed COG scripts. |
 | `inspect_3do` | Counts of one 3DO by geoset, with triangles, quads and n-gons. |
 | `audit_model_key` | One 3DO against one KEY: the slot each track addresses. |
 | `convert_3do_to_blend` | A new geometry-only `.blend` of geoset 0. |

@@ -9,13 +9,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import struct
 import sys
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from .pose import keyTrack, rotationMatrix
+from ..gob import read_member
 from ..key.keyLoader import loadKey
 from ..model.model3doLoader import load3do
 
@@ -154,51 +154,15 @@ def _target_model(path, member):
             raise ValueError("Use --model-member with the complete internal 3DO path")
         return load3do(path)[0], _receipt(path)
 
-    wanted = member.replace("\\", "/").casefold()
-    if not wanted.endswith(".3do") or ":" in wanted or any(p in ("", ".", "..") for p in wanted.split("/")):
+    if not member.lower().endswith(".3do"):
         raise ValueError(f"Expected a relative 3DO resource path: {member}")
-    entry = struct.Struct("<II128s")
-    with path.open("rb") as gob:
-        size = gob.seek(0, 2)
-        gob.seek(0)
-        header = gob.read(12)
-        if len(header) != 12 or header[:8] != b"GOB \x14\x00\x00\x00":
-            raise ValueError("Expected a JK/MotS version 20 GOB archive")
-        directory, = struct.unpack_from("<I", header, 8)
-        if not 12 <= directory <= size - 4:
-            raise ValueError("Invalid GOB directory offset")
-        gob.seek(directory)
-        count, = struct.unpack("<I", gob.read(4))
-        directory_end = directory + 4 + count * entry.size
-        if directory_end > size:
-            raise ValueError("Truncated GOB directory")
-        selected = None
-        for _ in range(count):
-            offset, length, name = entry.unpack(gob.read(entry.size))
-            name = name.partition(b"\0")[0].decode("latin1").replace("\\", "/")
-            if name.casefold() == wanted:
-                if selected is not None:
-                    raise ValueError(f"Ambiguous GOB member: {member}")
-                if (offset < 12 or offset + length > size or
-                        (offset < directory_end and offset + length > directory)):
-                    raise ValueError(f"Invalid byte range for GOB member: {member}")
-                selected = offset, length, name
-        if selected is None:
-            raise ValueError(f"Missing exact GOB member: {member}")
-        offset, length, name = selected
-        gob.seek(offset)
-        data = gob.read(length)
-        gob.seek(0)
-        archive_hash = hashlib.sha256()
-        for chunk in iter(lambda: gob.read(1024 * 1024), b""):
-            archive_hash.update(chunk)
+    data, receipt = read_member(path, member, hash_archive=True)
     with TemporaryDirectory() as tmp:
         # A fixed private basename keeps archive-supplied paths off the filesystem.
         temp_model = Path(tmp) / "member.3do"
         temp_model.write_bytes(data)
         parsed = load3do(temp_model)[0]
-    return parsed, {"path": name, "sha256": hashlib.sha256(data).hexdigest(),
-                    "archive": {"path": str(path), "sha256": archive_hash.hexdigest()}}
+    return parsed, receipt
 
 
 def auditFiles(reference, model, pup=None, keyDir=None, directKeys=(), bodySlots=(), modelMember=None,

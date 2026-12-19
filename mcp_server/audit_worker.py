@@ -599,7 +599,7 @@ def audit_mats(request, progress):
             mat_dir = str(empty)
     report = materials.auditMats(
         matPaths=req_inputs.get("mat_files") or (),
-        matDir=mat_dir if (model_path is not None or not req_inputs.get("mat_files")) else mat_dir,
+        matDir=mat_dir,
         modelPath=model_path,
         modelMember=model_member,
         palette=req_inputs.get("cmp"),
