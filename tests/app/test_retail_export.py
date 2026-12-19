@@ -393,13 +393,15 @@ class RetailExportTests(SceneTestCase):
         def shown(**values):
             layout = mock.Mock()
             options = dict(layout=layout, version='Version2_1', export_textures=True, texture_encoding='RGBA32',
-                           texture_editions=False)
+                           texture_editions=False, texture_mipmaps=True)
             options.update(values)
             app.ExportModel3do.draw(SimpleNamespace(**options), None)
             return [call.args[1] for call in layout.mock_calls if call[0].endswith('prop')]
 
         names = shown()
         self.assertIn('detail_levels', names)
+        self.assertNotIn('texture_max_mips', shown(texture_mipmaps=False))
+        self.assertIn('texture_neutral_greys', shown(texture_editions=True))
         self.assertIn('fail_over_budget', names)
         self.assertIn('texture_editions', names)
         self.assertNotIn('texture_dither', names)
@@ -418,7 +420,7 @@ class RetailExportTests(SceneTestCase):
         self.assertIn('texture_directory', names)
         for encoding in ('RGBA32', 'INDEXED'):
             layout = mock.Mock()
-            app.ExportMat.draw(SimpleNamespace(layout=layout, target='SITH', encoding=encoding), None)
+            app.ExportMat.draw(SimpleNamespace(layout=layout, target='SITH', encoding=encoding, generate_mipmaps=True), None)
             names = [call.args[1] for call in layout.mock_calls if call[0].endswith('prop')]
             self.assertEqual('dither' in names, encoding == 'INDEXED')
             self.assertEqual('avoid_fullbright' in names, encoding == 'INDEXED')

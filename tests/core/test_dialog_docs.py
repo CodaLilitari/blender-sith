@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 AUDIT_SECTIONS = {
     'CheckRetailLimits': ('Check Retail Limits', 'Colour Pieces and Restore Colours'),
     'ColourPieces': ('Colour Pieces and Restore Colours', 'Audit Files'),
-    'AuditFiles': ('Audit Files', 'Reseat KEYs'),
+    'AuditFiles': ('Audit Files', 'Slot Ownership'),
+    'AuditSlotOwnership': ('Slot Ownership', 'Reseat KEYs'),
     'ReseatKeys': ('Reseat KEYs', 'Troubleshooting'),
 }
 

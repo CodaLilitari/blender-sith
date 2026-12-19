@@ -23,7 +23,7 @@ For the order in which to run them while building a character, read the
 
 Related checks:
 
-- **Animation slot ownership.** Compare the exact effective puppet's animation tracks against the reference and target model's mesh-bearing branches. See [slot ownership and cosmetic package roles](slot-ownership.md).
+- **Animation slot ownership.** Compare the exact effective puppet's animation tracks against the reference and target model's mesh-bearing branches. From the source command, the MCP tool `audit_slot_ownership` or **Slot Ownership** in the panel. See [slot ownership and cosmetic package roles](slot-ownership.md).
 
 - **Model and KEY binding.** `sith.key.modelBinding.auditModelKey` reports the model node each KEY
   track addresses and the names that differ. See the
@@ -106,7 +106,8 @@ were cut. The report compares the chosen joint frames with rest and flags a refe
   (`keyFrameTimes`), as Red's sweep was. The engine also plays the last interval, up to `FRAMES`:
   a looping KEY shows every time below `FRAMES`, and a KEY that holds or fades at its end stops at
   `FRAMES`. The joint-gap audit, the seat offsets, the cut lint's `testPoses` and the floor and
-  camera audits take `toEnd=True` to sample it too; the MCP tools and the panel use the default.
+  camera audits take `toEnd=True` to sample it too. The MCP tools take `to_end` and **Audit Files**
+  has **Through Last Frame**; both are off by default.
   The KEY lint's pop scan already samples up to `FRAMES`.
 - `step` must be a positive finite number of frames.
 - Thresholds are JK units chosen for Kyle-sized characters, from a few released characters. Scale

@@ -54,9 +54,10 @@ audit to run.
 | 8. Packaging | Budget on the exported 3DO with 4 detail levels | `auditBudget`, `setDetailLevels` | `audit_budget` | **Check Retail Limits** |
 | 9. Acceptance | Game tests by a person or a rig | | | |
 
-Layered poses, priorities, carried weapon meshes, the camera reading and sampling a KEY's last
-interval (`toEnd=True`) run only from Python. By default a KEY is sampled up to `FRAMES - 1`; the
-engine plays on to `FRAMES`. `step` must be a positive finite number of frames.
+Layered poses, priorities, carried weapon meshes and the camera reading run only from Python.
+By default a KEY is sampled up to `FRAMES - 1`; the engine plays on to `FRAMES`. Sample that last
+interval with `toEnd=True` in Python, `to_end` in `audit_articulation`, `audit_ground` and
+`audit_segmentation`, or **Through Last Frame** in **Audit Files**. `step` must be a positive finite number of frames.
 
 - **The floor (stage 2).** `auditFloorContact` measures against the `floor` you pass. Without one
   it uses the rest pose's lowest point, which can sit a few thousandths of a unit off the engine
@@ -190,12 +191,13 @@ its options and report fields.
 
 ## MCP tools
 
-The optional MCP companion runs each audit as a bounded job on copies of allowlisted files. Its
-13 tools:
+The optional MCP companion provides 17 default tools. It uses allowlisted inputs and reads
+large GOBs in place. Configuring character roots adds [seven character tools](character-tools.md).
 
 | Tool | Use |
 | --- | --- |
 | `server_info` | Configured roots, limits and tools. Launches nothing. |
+| `inspect_motion_routes` | Find animation calls and layers in loose or packed COG scripts. |
 | `inspect_3do` | Counts of one 3DO by geoset, with triangles, quads and n-gons. |
 | `audit_model_key` | One 3DO against one KEY: the slot each track addresses. |
 | `convert_3do_to_blend` | A new geometry-only `.blend` of geoset 0. |
@@ -206,6 +208,9 @@ The optional MCP companion runs each audit as a bounded job on copies of allowli
 | `audit_ground` | Floor contact and contact slip. |
 | `lint_keys` | KEY header, track table and pops; the binding audit with `model_path`. |
 | `audit_track_slots` | Track slots shared by 2 to 8 characters in one pack. |
+| `audit_slot_ownership` | KEY tracks that move body geometry on a model which they did not move on the 3DO the KEYs were made for. A loose 3DO or one member of a GOB, with the role's PUP. |
+| `audit_mats` | Retail MAT safety & craft checks on loose MATs, a folder, or a loose/packed 3DO's referenced MATs (`<=4` mips, `<=256x256`, sky 1-mip, opaque index-0, fullbright, RGB565 pink greys, muted-stone mip saturation, CMP light-table hue collapse). |
+| `audit_editions` | Paired 8-bit and 16-bit GOB parity audit: identical entries, byte-identical non-MATs, 8-bit MATs vs 16-bit opaque MATs & shared 8-bit color-keyed MATs. |
 | `reseat_keys` | Reseated copies of the KEYs that change, inside the job. |
 
 A joint-gap sweep of a character cut at the stock stand KEY's seats:

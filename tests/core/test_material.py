@@ -238,3 +238,49 @@ class MatCodecTests(unittest.TestCase):
         data = mat_bytes(INDEX8, [(1, 1, [b'\x07'], True, 7)])
         read_mat(data, palette)
         self.assertEqual(palette.palette, original)
+
+    def test_invalid_bit_depths_and_indexed_depth_mismatch_are_rejected(self):
+        # Regression: bit-depth bounds must reject invalid depths including 0, 9, 12, 64.
+        original = mat_bytes()
+        for bad_bpp in (-8, 0, 1, 7, 9, 12, 15, 20, 40, 64):
+            data = bytearray(original)
+            struct.pack_into('<i', data, 24, bad_bpp)
+            with self.subTest(bpp=bad_bpp), self.assertRaisesRegex(ImportError, 'Invalid color depth'):
+                read_mat(data)
+        # Indexed mode must require 8-bit depth rather than failing during reshape.
+        for bad_bpp in (16, 24, 32):
+            data = bytearray(mat_bytes(INDEX8, [(2, 2, [b'\x00' * 4], False, 0)]))
+            struct.pack_into('<i', data, 24, bad_bpp)
+            with self.subTest(indexed_bpp=bad_bpp), self.assertRaisesRegex(ImportError, '8-bit'):
+                read_mat(data, self.palette())
+
+    def test_missing_palette_advances_past_multi_mip_multi_cel_indexed_payloads(self):
+        # Regression: indexed multi-cel MATs with multiple mip levels loaded without a CMP
+        # must consume every mip's pixel bytes so later cel headers stay aligned.
+        cel0 = (8, 8, [bytes([1]) * 64, bytes([2]) * 16, bytes([3]) * 4, bytes([4])], False, 0)
+        cel1 = (4, 2, [bytes([5]) * 8, bytes([6]) * 2], True, 0)
+        cel2 = (2, 2, [bytes([7]) * 4, bytes([8])], False, 0)
+        data = mat_bytes(INDEX8, [cel0, cel1, cel2])
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, _, mipmaps, stream = read_mat(data, palette=None)
+        self.assertEqual([(mm.width, mm.height, mm.transparent) for mm in mipmaps],
+                         [(8, 8, False), (4, 2, True), (2, 2, False)])
+        self.assertTrue(all(mm.pixel_data_array is None for mm in mipmaps))
+        self.assertEqual(stream.read(), b'')
+
+    def test_read_mat_raw_reads_headers_and_mip_bytes_without_blender(self):
+        cel0 = (4, 4, [bytes(range(16)), bytes([1, 2, 3, 4]), bytes([9])], False, 0)
+        cel1 = (2, 2, [bytes([0, 5, 6, 7])], True, 0)
+        data = mat_bytes(INDEX8, [cel0, cel1])
+        raw = mat.readMatRaw(data)
+        self.assertEqual((raw.header.type, raw.header.texture_count, raw.header.color_info.bpp), (2, 2, 8))
+        self.assertEqual(len(raw.cels), 2)
+        self.assertEqual((raw.cels[0].header.width, raw.cels[0].header.height, raw.cels[0].header.levels), (4, 4, 3))
+        self.assertEqual(raw.cels[0].levels, cel0[2])
+        self.assertEqual((raw.cels[1].header.transparent, raw.cels[1].levels), (1, cel1[2]))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'raw.mat'
+            path.write_bytes(data)
+            self.assertEqual(mat.readMatRaw(path), raw)
+        color_raw = mat.readMatRaw(mat_bytes(INDEX8, color_indices=[4, 9]))
+        self.assertEqual((color_raw.header.type, len(color_raw.records), color_raw.cels), (mat.MatType.Color, 2, []))

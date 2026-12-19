@@ -14,25 +14,34 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import bpy, mathutils, math, os.path
+from __future__ import annotations
+
+import json, math, os.path, sys
+from bisect import bisect_left
 from numpy.polynomial import Polynomial
 from . import keyWriter
-from bisect import bisect_left
-from .keyUtils import getActionFCurves, getSceneFrameRate, getSceneKeyFlags, hasActiveNlaStrips, markerTimeAndType, unchangedImportedJump, validateConstraintAnimation, validateKeyActionState, kKeyBinaryData
+from .keyWriter import kRetailPaddedJoints, padKeyJoints64, padKeyFilesJoints64
 from .keyBinary import prepareGrimExport
 from .keyEuler import nearestEuler
-import json
 from .keyValidation import validateKeyForTarget
-
 from .key import *
-from ..model.utils import *
-from ..model import makeModel3doFromObj, Mesh3doNodeType
+from ..model.model3do import Mesh3doNodeType
 from ..types import BenchmarkMeter
-from ..utils import *
+
+if 'bpy' in sys.modules:
+    import bpy, mathutils
+    from .keyUtils import getActionFCurves, getSceneFrameRate, getSceneKeyFlags, hasActiveNlaStrips, markerTimeAndType, unchangedImportedJump, validateConstraintAnimation, validateKeyActionState, kKeyBinaryData
+    from ..model.utils import *
+    from ..model import makeModel3doFromObj
+    from ..utils import *
 
 
-def exportKey(obj: bpy.types.Object, scene: bpy.types.Scene, path: str, target='IJIM', *, fps=None, flags=None, nodeTypes=None):
-    """Convert the selected model's animation to KEY, validate it, then write it."""
+def exportKey(obj: bpy.types.Object, scene: bpy.types.Scene, path: str, target='IJIM', *, fps=None, flags=None, nodeTypes=None, padJoints64: bool = False):
+    """Convert the selected model's animation to KEY, validate it, then write it.
+
+    With ``padJoints64=True`` (text KEYs up to 64 joints), writes ``JOINTS 64`` while keeping
+    ``NODES`` and every track intact to prevent retail ``rdPuppet_BuildJointMatrices`` OOB reads.
+    """
     with BenchmarkMeter(' done in {:.4f} sec.'):
         print(f"exporting KEY: {path} for obj: '{obj.name}'...", end="")
 
@@ -47,7 +56,7 @@ def exportKey(obj: bpy.types.Object, scene: bpy.types.Scene, path: str, target='
             print("\nWarning: The object doesn't have any animation data to export!")
 
         header  = getExportFileHeader(f"Keyframe '{os.path.basename(path)}'")
-        keyWriter.saveKey(key, path, header, fileFormat=key.fileFormat)
+        keyWriter.saveKey(key, path, header, fileFormat=key.fileFormat, padJoints64=padJoints64)
 
 
 def _set_keyframe_delta(kf1: Keyframe, kf2: Keyframe, dtype: KeyframeFlag):

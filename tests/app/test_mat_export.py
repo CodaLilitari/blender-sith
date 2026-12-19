@@ -219,12 +219,14 @@ class MatExportTests(SceneTestCase):
         for enabled in (False, True):
             for encoding in ('RGBA32', 'INDEXED'):
                 layout = mock.Mock()
-                owner = SimpleNamespace(layout=layout, version='Version2_3', export_textures=enabled, texture_encoding=encoding)
+                owner = SimpleNamespace(layout=layout, version='Version2_3', export_textures=enabled,
+                                        texture_encoding=encoding, texture_mipmaps=True)
                 app.ExportModel3do.draw(owner, None)
                 names = [call.args[1] for call in layout.mock_calls if call[0].endswith('prop')]
                 self.assertEqual('texture_encoding' in names, enabled)
                 self.assertEqual('texture_directory' in names, enabled)
                 self.assertEqual('texture_cmp_file' in names, enabled and encoding == 'INDEXED')
+                self.assertEqual('texture_max_mips' in names, enabled)
                 self.assertEqual('overwrite_textures' in names, enabled)
         layout = mock.Mock()
         owner = SimpleNamespace(layout=layout, version='GrimFandango', export_textures=True, texture_encoding='INDEXED')

@@ -200,8 +200,9 @@ size; counts and ratios do not change.
   time below `FRAMES` before it wraps, and a KEY that holds or fades at its end stops at `FRAMES`
   (`rdPuppet_AdvanceTrack`). In 27 of the 91 stock KEYs a joint turns more than one degree, or
   moves more than 0.0001 units, between frame `FRAMES - 1` and `FRAMES`. Pass `toEnd=True` to
-  `auditArticulation` and `seatOffsets` to sample that interval too. The MCP tools and the Sith
-  Audits panel use the default.
+  `auditArticulation` and `seatOffsets` to sample that interval too. Through MCP, pass
+  `to_end: true` to `audit_articulation`; in the panel, turn on **Through Last Frame**. Both are
+  off by default.
 - Every polygon counts as cover, whichever way it faces. The engine skips single-sided faces seen
   from behind (`rdModel3_DrawMesh`), so an opening seen into an open shell can be missed.
 - The sweep finds gaps. It does not find one part pushing through another, and it does not find
