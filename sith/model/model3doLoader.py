@@ -206,7 +206,22 @@ def _parse_model_geometry_section(tok: Tokenizer, model: Model3do, fileVersion: 
                 vertex = tok.getVector3f()
                 if fileVersion == Model3doFileVersion.Version2_1:
                     intensity = tok.getFloatNumber()
-                    color = Vector4f(*((intensity, )*3), 1.0)
+                    # RED's 3DO writer emits 2.1 vertex rows with RGBA (x y z r g b a) on one line.
+                    # Accept that layout when 3 more numeric tokens follow on the same line.
+                    prev_eol = tok.report_eol
+                    tok.report_eol = True
+                    try:
+                        tok._skip_whitespace()
+                        if tok.current_ch not in ('\n', '') and (
+                                tok.current_ch.isdigit() or tok.current_ch in ('-', '+', '.')):
+                            g = tok.getFloatNumber()
+                            b = tok.getFloatNumber()
+                            a = tok.getFloatNumber()
+                            color = Vector4f(intensity, g, b, a)
+                        else:
+                            color = Vector4f(*((intensity, )*3), 1.0)
+                    finally:
+                        tok.report_eol = prev_eol
                 elif fileVersion == Model3doFileVersion.Version2_2:
                     color = Vector4f(*tok.getVector3f(), 1.0) # RGB
                 else: # 2.3
@@ -226,6 +241,7 @@ def _parse_model_geometry_section(tok: Tokenizer, model: Model3do, fileVersion: 
 
             tok.assertIdentifier("VERTEX")
             tok.assertIdentifier("NORMALS")
+            _consume_optional_line_count(tok, numVertices, 'vertex normal')
             for k in range(0, numVertices):
                 normalIdx = tok.getIntNumber()
                 if normalIdx != k:
@@ -273,6 +289,7 @@ def _parse_model_geometry_section(tok: Tokenizer, model: Model3do, fileVersion: 
 
             tok.assertIdentifier("FACE")
             tok.assertIdentifier("NORMALS")
+            _consume_optional_line_count(tok, numFaces, 'face normal')
             for k in range(0, numFaces):
                 faceNormalIdx = tok.getIntNumber()
                 if faceNormalIdx != k:
@@ -320,3 +337,17 @@ def _read_count(tok: Tokenizer, label: str) -> int:
     if count < 0:
         raise ValueError(f'3DO {label} count must be nonnegative')
     return count
+
+
+def _consume_optional_line_count(tok: Tokenizer, expected: int, label: str) -> None:
+    """Consume an optional count on a VERTEX NORMALS / FACE NORMALS header line."""
+    prev_eol = tok.report_eol
+    tok.report_eol = True
+    try:
+        tok._skip_whitespace()
+        if tok.current_ch.isdigit():
+            count = tok.getIntNumber()
+            if count != expected:
+                print(f"Warning: Declared 3DO {label} count {count} != {expected}")
+    finally:
+        tok.report_eol = prev_eol

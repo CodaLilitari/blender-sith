@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import numpy as np
 
@@ -121,6 +122,15 @@ class Mipmap(NamedTuple):
     pixel_data_array: Optional[List[Pixels]]
     transparent: bool
 
+class RawMipmap(NamedTuple):
+    header: MatMipmapHeader
+    levels: List[bytes]  # Raw level bytes (top row first), one entry per stored mip level.
+
+class RawMat(NamedTuple):
+    header: MatHeader
+    records: List[Union[MatColorRecord, MatTextureRecord]]
+    cels: List[RawMipmap]
+
 _linear_coef = 1.0 / 255.0
 
 def _read_exact(f: BinaryIO, size: int) -> bytes:
@@ -155,6 +165,8 @@ def _read_header(f: BinaryIO):
         raise ImportError(f"Invalid color mode: {h.color_info.color_mode}")
     if h.color_info.bpp not in (8, 16, 24, 32):
         raise ImportError(f"Invalid color depth: {h.color_info.bpp}")
+    if h.color_info.color_mode == ColorMode.Indexed and h.color_info.bpp != 8:
+        raise ImportError(f"Indexed MAT requires 8-bit color depth, found {h.color_info.bpp}")
     if h.type == MatType.GrimTexture and (h.color_info.color_mode != ColorMode.Indexed or h.color_info.bpp != 8):
         raise ImportError('Grim MAT textures require 8-bit indexed color')
     return h
@@ -201,7 +213,7 @@ def _decode_indexed_pixel_data(pd, width: int, height: int, cmp: ColorMap, trans
     return raw_img
 
 def _get_pixel_data_size(width: int, height: int, bpp: int) -> int:
-    return int(abs(width * height) * (bpp /8))
+    return (abs(width * height) * bpp) // 8
 
 def _get_color_mask(bpc: int) -> int:
     return 0xFFFFFFFF >> (32 - bpc)
@@ -263,7 +275,7 @@ def _read_mipmap(f: BinaryIO, ci: ColorFormat, cmp: Optional[ColorMap] = None) -
     pd: Optional[List[Pixels]] = None
     if (ci.color_mode != ColorMode.Indexed and ci.bpp != 8) or cmp:
         # Read MipMap pixel data
-        transparent_color =  mmh.transparent_color_num if ci.bpp == 8 and mmh.transparent else None
+        transparent_color = mmh.transparent_color_num if (ci.bpp == 8 or ci.color_mode == ColorMode.Indexed) and mmh.transparent else None
         pd = []
         for i in range(0, mmh.levels):
             # Each level halves both dimensions, clamped independently to 1.
@@ -283,6 +295,48 @@ def _read_mipmap(f: BinaryIO, ci: ColorFormat, cmp: Optional[ColorMap] = None) -
         is_transparent = bool(mmh.transparent)
 
     return Mipmap(mmh.width, mmh.height, ci, pd, is_transparent)
+
+
+def _read_raw_mipmap(f: BinaryIO, ci: ColorFormat) -> RawMipmap:
+    """Read one cel's mipmap header and raw per-level payload bytes without decoding."""
+    mmh = MatMipmapHeader._make(mmm_serf.unpack(_read_exact(f, mmm_serf.size)))
+    if mmh.width <= 0 or mmh.height <= 0:
+        raise ImportError('Invalid MAT texture dimensions')
+    if not 1 <= mmh.levels <= max(mmh.width, mmh.height).bit_length():
+        raise ImportError('Invalid MAT mipmap level count')
+    if (ci.bpp == 8 or ci.color_mode == ColorMode.Indexed) and mmh.transparent:
+        if not 0 <= mmh.transparent_color_num < 256:
+            raise ImportError('Invalid MAT transparent palette index')
+    levels: List[bytes] = []
+    for i in range(mmh.levels):
+        w = max(1, mmh.width >> i)
+        h = max(1, mmh.height >> i)
+        levels.append(_read_exact(f, _get_pixel_data_size(w, h, ci.bpp)))
+    return RawMipmap(mmh, levels)
+
+
+def readMatRaw(source: Union[Path, str, bytes, bytearray, BinaryIO]) -> RawMat:
+    """Parse a MAT file or bytes into headers and raw per-mip payloads without Blender."""
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        stream: BinaryIO = io.BytesIO(source)
+        close = True
+    elif isinstance(source, (str, os.PathLike)):
+        stream = open(source, 'rb')
+        close = True
+    else:
+        stream = source
+        close = False
+    try:
+        header = _read_header(stream)
+        records = _read_records(stream, header)
+        cels: List[RawMipmap] = []
+        if header.type != MatType.Color:
+            for _ in range(_max_cels(header.texture_count)):
+                cels.append(_read_raw_mipmap(stream, header.color_info))
+        return RawMat(header, records, cels)
+    finally:
+        if close:
+            stream.close()
 
 def _get_tex_name(idx: int, mat_name: str) -> str:
     name = os.path.splitext(mat_name)[0]

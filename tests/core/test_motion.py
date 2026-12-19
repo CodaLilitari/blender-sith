@@ -150,6 +150,18 @@ class BodyTests(unittest.TestCase):
             self.assertEqual(json.loads(err.getvalue())['status'],'error')
             self.assertEqual(out.getvalue(),'')
 
+    def test_cli_rejects_invalid_settings_before_opening_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'job.json'
+            for settings in ({'keys':[]}, {'limits':[]}, {'limits':{'footBelowStand':True}}):
+                job = dict(operation='body', model='actor.3do', keys={}, frames=[0])
+                job.update(settings)
+                path.write_text(json.dumps(job))
+                with self.subTest(settings=settings), redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()) as out:
+                    self.assertEqual(main([str(path)]),2)
+                    self.assertEqual(json.loads(err.getvalue())['error'],'ValueError')
+                    self.assertEqual(out.getvalue(),'')
+
     def test_unobserved_floor_limit_fails(self):
         job = dict(operation='body', model='actor.3do', keys={}, frames=[0],
                    samples=3, limits={'footBelowStand':.001})

@@ -91,12 +91,16 @@ def _runJob(job, base, maxPairs, maxEntries):
 
 def runJob(job, base, *, maxPairs=None, maxEntries=None):
     """Attach body identity, timeline units and explicit optional CI thresholds to the results."""
+    if not isinstance(job, dict) or not isinstance(job.get('keys'), dict):
+        raise ValueError('motion job must include a keys object')
     op = job['operation']
     limits = job.get('limits', {})
+    if not isinstance(limits, dict):
+        raise ValueError('limits must be an object')
     allowed = ({'shareAboveStand', 'depthAboveStand', 'footBelowStand'} if op == 'body' else
                {'remainingDepth'} if op == 'arms' else {'crossfadeDegrees', 'withinDegrees', 'jumpDegrees'})
     for name, limit in limits.items():
-        if name not in allowed or not math.isfinite(limit) or limit < 0:
+        if name not in allowed or type(limit) not in (int, float) or not math.isfinite(limit) or limit < 0:
             raise ValueError(f'invalid limit {name!r} for {op!r}')
     report, key = _runJob(job, base, maxPairs, maxEntries)
     report['model'] = Path(job['model']).name
@@ -107,7 +111,7 @@ def runJob(job, base, *, maxPairs=None, maxEntries=None):
         if limit in limits and value > limits[limit]:
             findings.append(dict(check=limit, observed=value, limit=limits[limit], **location))
     fps = job.get('timelineFps', report.get('fps'))
-    if fps is not None and (not math.isfinite(fps) or fps <= 0):
+    if fps is not None and (isinstance(fps, bool) or not math.isfinite(fps) or fps <= 0):
         raise ValueError('timelineFps must be finite and positive')
     def when(frame):
         return dict(frame=frame, seconds=frame/fps if fps else None)
@@ -166,7 +170,7 @@ def main(argv=None):
             report['candidate'] = str(args.output)
         print(json.dumps(report, indent=2, allow_nan=False))
         return 1 if report['findings'] else 0
-    except (ValueError, OSError, KeyError, TypeError, ImportError, IndexError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, ImportError, IndexError, OverflowError) as exc:
         print(json.dumps(dict(status='error', error=type(exc).__name__, message=str(exc))), file=sys.stderr)
         return 2
 

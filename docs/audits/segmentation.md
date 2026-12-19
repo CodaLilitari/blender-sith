@@ -256,8 +256,8 @@ The largest `review` lever among them is Biddy's torso under his head, at 0.030.
 - The reference pose must be the pose the pieces were cut in; the wrong one makes normal overlaps look
   like ghosts and can hide a real one.
 - By default `testPoses` stops at or before `FRAMES - 1`, so the last interval of each KEY, which
-  the engine plays up to `FRAMES`, is not sampled. Pass `toEnd=True` to sample it. The MCP tool
-  uses the default.
+  the engine plays up to `FRAMES`, is not sampled. Pass `toEnd=True` to sample it. Through MCP,
+  pass `to_end: true` to `audit_segmentation` with `key_dir`; it is off by default.
 - One geoset at a time. Characters with identical detail levels need the same edit on every geoset.
 - `removeFaces` edits one mesh and leaves unused vertices in place. An open chain, and a loop that no
   cap can close without reusing an edge or the corners of a face, is left open and listed in

@@ -23,7 +23,10 @@ async def check(config, source, evidence_file):
         evidence["tools"] = [tool.name for tool in response.tools]
         expected = {"server_info", "inspect_motion_routes", "inspect_3do", "audit_model_key", "convert_3do_to_blend", "run_regression", "build_extension",
                     "audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys", "audit_track_slots",
-                    "reseat_keys", "audit_motion"}
+                    "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions", "audit_motion"}
+        if json.loads(config.read_text(encoding="utf-8")).get("character_roots"):
+            expected.update({"inspect_rig", "audit_fbx_roundtrip", "audit_deformation", "inspect_expression",
+                             "audit_intersections", "render_comparison", "render_motion_test"})
         if set(evidence["tools"]) != expected:
             raise RuntimeError("Unexpected tool catalog")
         # audit_smoke.py exercises the KEY audits and reseat_keys; audit_budget needs only this 3DO.
