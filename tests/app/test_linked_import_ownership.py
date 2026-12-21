@@ -66,7 +66,10 @@ class ReadOnlyMaterialTests(SceneTestCase):
             self.assertEqual(hashlib.sha256(self.library.read_bytes()).hexdigest(), library_hash)
 
         # The same input is supported once the user explicitly localizes the material.
+        # Blender 5.3 leaves zero-user library materials linked. Give this one a local user.
+        bpy.data.meshes.new("MAT consumer").materials.append(material)
         material = material.make_local()
+        self.assertIsNone(material.library)
         self.assertEqual(importMat(self.path), material)
         replacement = material[kMatCelImagePrefix + '0']
         self.assertIsNone(replacement.library)

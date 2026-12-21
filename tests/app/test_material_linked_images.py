@@ -46,7 +46,10 @@ class MaterialLinkedImageTests(SceneTestCase):
         self.clear_data()
         with bpy.data.libraries.load(str(self.library), link=True) as (source, destination):
             destination.materials = [self.path.name]
-        material = destination.materials[0].make_local()
+        material = destination.materials[0]
+        # Blender 5.3 leaves zero-user library materials linked. Give this one a local user.
+        bpy.data.meshes.new("MAT consumer").materials.append(material)
+        material = material.make_local()
         material.use_fake_user = True
         self.assertIsNone(material.library)
         self.assertTrue(material.is_editable)
