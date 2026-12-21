@@ -198,7 +198,7 @@ with the model.
 
 | Check | Call |
 | --- | --- |
-| Child, sibling and child-count columns agree with the parent column; one root; every node reached | `auditHierarchyLinks(model)`, `python -m sith.audit.hierarchylinks model.3do`, or the MCP tool `audit_hierarchy_links` |
+| Child, sibling and child-count columns agree with the parent column; one active root and every active node reached | `auditHierarchyLinks(model)`, `python -m sith.audit.hierarchylinks model.3do`, or the MCP tool `audit_hierarchy_links` |
 | Each part within the retail limits | `auditBudget(part)` |
 | Each part's KEYs consistent with it | `lintKeyHeader(key, part)` |
 | Every node where the whole model puts it | `poseModel` on the parts and the source; compare `frames` |
@@ -237,3 +237,12 @@ out of the bundle through `sith.key.unityClip` (see [Unity clips](unity-clips.md
 As an NPC (the FoC Droideka's COG with the new names and gun offsets, models raised to 0.075 for size 0.07), two of
 them went through the whole cycle against Kyle in both editions in OpenJKDF2. The companion stayed at 0.000000 JKU
 from the body in all 268 traced samples. Retail JK.EXE was not run.
+
+### Reserved player slot in a JK 2.1 hierarchy
+
+On a strict 2.1 load, the hierarchy audit and importer share the same rule for one
+isolated, meshless `$$$dummy` hip. The report keeps both parentless indices in `roots` and
+names the unused row in `reserved_slot`. The active hierarchy still starts at row zero.
+Leave the reserved slot in place to preserve KEY indices. A second ordinary root, an incoming
+link to the slot or a mesh on the slot still fails the audit. Recovery loads and other file
+versions receive no exception.

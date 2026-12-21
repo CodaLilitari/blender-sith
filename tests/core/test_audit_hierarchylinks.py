@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Hierarchy link audit on synthetic models (no Blender, no game data)."""
+from pathlib import Path
+import tempfile
 import unittest
 
 from sith.audit.hierarchylinks import auditHierarchyLinks
-from sith.model.model3do import Mesh3doNode, Model3do
+from sith.model.model3do import Mesh3doNode, Mesh3doNodeType, Model3do
+from sith.model.model3doLoader import Model3doFileVersion, load3do
+from sith.model.model3doWriter import save3do
 
 
 def tree(parents):
@@ -121,6 +125,49 @@ class HierarchyLinkTests(unittest.TestCase):
         model = tree([-1, 0, 1])
         model.meshHierarchy[1].parentIdx = 2
         self.assertIn('parent_cycle', kinds(auditHierarchyLinks(model)))
+
+    def with_slot(self, version=Model3doFileVersion.Version2_1, *, recover=False):
+        model, _ = load3do(Path(__file__).resolve().parents[1] / 'tv/model/triangle.3do')
+        slot = Mesh3doNode('$$$dummy')
+        slot.idx, slot.type, slot.numChildren = 2, Mesh3doNodeType.Hip, 0
+        model.meshHierarchy.append(slot)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'player.3do'
+            save3do(model, path, version, '')
+            return load3do(path, allowErrors=recover)[0]
+
+    def test_strict_jk_reserved_slot_is_named_and_left_detached(self):
+        model = self.with_slot()
+        report = auditHierarchyLinks(model)
+        self.assertEqual(report['status'], 'consistent')
+        self.assertEqual(report['roots'], [0, 2])  # Keep the raw parent column visible.
+        self.assertEqual(report['reserved_slot'], 2)
+        self.assertEqual(report['findings'], [])
+        self.assertEqual(model.meshHierarchy[2].parentIdx, -1)
+
+    def test_no_reserved_slot_in_other_versions_or_recovery(self):
+        for model in (self.with_slot(Model3doFileVersion.Version2_3), self.with_slot(recover=True)):
+            self.assertIsNone(auditHierarchyLinks(model).get('reserved_slot'))
+            self.assertEqual(kinds(auditHierarchyLinks(model)), ['root_count', 'unreachable'])
+
+    def test_slot_must_still_be_isolated_and_meshless(self):
+        for index, field, value in [(2, 'name', 'hip'), (2, 'meshIdx', 0),
+                                    (2, 'type', Mesh3doNodeType.Head), (1, 'siblingIdx', 2),
+                                    (2, 'idx', 9), (2, 'firstChildIdx', 1)]:
+            with self.subTest(field=field):
+                model = self.with_slot()
+                setattr(model.meshHierarchy[index], field, value)
+                report = auditHierarchyLinks(model)
+                self.assertIn('root_count', kinds(report))
+                self.assertIn('unreachable', kinds(report))
+                self.assertIsNone(report.get('reserved_slot'))
+
+    def test_reserved_slot_does_not_hide_unrelated_damage(self):
+        model = self.with_slot()
+        model.meshHierarchy[1].firstChildIdx = 0
+        report = auditHierarchyLinks(model)
+        self.assertEqual(report['status'], 'inconsistent')
+        self.assertEqual(kinds(report), ['unexpected_child'])
 
     def test_empty_model(self):
         self.assertEqual(auditHierarchyLinks(Model3do('empty.3do'))['status'], 'consistent')

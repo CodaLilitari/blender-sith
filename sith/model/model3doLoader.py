@@ -108,6 +108,12 @@ def load3do(filePath: Union[str, Path], *, allowErrors: bool = False, warnings: 
         recoverModel3do(model, diagnostics,
                         recoverUnboundMeshes='HIERARCHYDEF' not in sections or not model.meshHierarchy)
 
+    elif (file_version == Model3doFileVersion.Version2_1 and not diagnostics
+            and all(n.idx == i for i, n in enumerate(model.meshHierarchy))):
+        dummy = detachedDummy(model.meshHierarchy)
+        if dummy is not None:
+            model.reservedSlot = dummy.idx
+
     return (model, file_version)
 
 def _skip_to_next_model_section(tok: Tokenizer):

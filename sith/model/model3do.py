@@ -456,9 +456,32 @@ class Mesh3doNode:
         """ Sets associated blender object """
         self._o = obj
 
+def detachedDummy(nodes):
+    """Recognize one unused JK player slot outside the tree rooted at 0.
+
+    Parent/child links address the current list. Sequence numbers address the
+    intended exported slots, which can differ from Blender traversal order.
+    """
+    roots = [i for i, node in enumerate(nodes) if node.parentIdx == -1]
+    if len(roots) != 2 or sorted(n.idx for n in nodes) != list(range(len(nodes))):
+        return None
+    root, slot = sorted(roots, key=lambda i: nodes[i].idx)
+    branch, dummy = nodes[root], nodes[slot]
+    if (branch.idx != 0 or branch.numChildren < 1 or branch.siblingIdx != -1
+            or dummy.name != '$$$dummy' or dummy.type != Mesh3doNodeType.Hip
+            or int(dummy.flags) != 0 or dummy.meshIdx != -1 or dummy.numChildren != 0
+            or dummy.firstChildIdx != -1 or dummy.siblingIdx != -1):
+        return None
+    if any(slot in (n.parentIdx, n.firstChildIdx, n.siblingIdx) for n in nodes):
+        return None
+    return dummy
+
+
 class Model3do:
     def __init__(self, name: str = ""):
         self.binaryData = None
+        # Only a strict text 2.1 load may identify a reserved player attachment slot.
+        self.reservedSlot = None
 
         self.model_name: str          = name
         self.material_list: List[str] = []

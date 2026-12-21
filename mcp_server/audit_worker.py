@@ -674,6 +674,8 @@ def audit_hierarchy_links(request, progress):
         counts[row["kind"]] = counts.get(row["kind"], 0) + 1
     summary = pick(report, ("status", "nodes"))
     summary["issue_counts"] = counts
+    if "reserved_slot" in report:
+        summary["reserved_slot"] = report["reserved_slot"]
     cut(summary, "roots", report["roots"])
     cut(summary, "findings", report["findings"])
     return {"model": info}, {"hierarchy_links": report}, {"hierarchy_links": summary}

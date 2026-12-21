@@ -11,7 +11,7 @@ describes, or never reaches it at all, and an editor that rebuilds from parents 
 that the game does not draw.
 
 ``auditHierarchyLinks`` compares the linked children with the parent column, accepting siblings
-in any order. The exporter places the sole root at row 0 of a nonempty 3DO and sets unused
+in any order. The exporter places the active root at row 0 of a nonempty 3DO and sets unused
 pointers to -1. Check those stored fields separately from the count-limited walk. A stray terminal
 pointer is a structural fault even when it cannot affect the matrices visited by that walk.
 The model is not changed. ``Model3do.reorderNodes`` rebuilds links when an edit is intended.
@@ -22,6 +22,8 @@ import argparse
 import json
 import sys
 from typing import Dict, List
+
+from ..model.model3do import detachedDummy
 
 __all__ = ['auditHierarchyLinks']
 
@@ -34,6 +36,8 @@ def auditHierarchyLinks(model) -> Dict:
     """Compare every node's first child, next sibling and child count with its parent column.
 
     Returns ``status`` (``consistent`` or ``inconsistent``), ``nodes``, ``roots`` and ``findings``.
+    ``roots`` lists all parentless rows. The one isolated player slot recognized on strict JK
+    2.1 input is reported as ``reserved_slot`` only while it still matches the original layout.
     Each finding names its node and kind: ``parent_out_of_range``, ``parent_cycle``,
     ``root_count``, ``root_index``, ``child_count``, ``child_out_of_range``, ``sibling_out_of_range``,
     ``unexpected_child`` or ``unexpected_sibling`` (an unused link with a valid node index),
@@ -56,7 +60,13 @@ def auditHierarchyLinks(model) -> Dict:
         if sibling < -1 or sibling >= count:
             findings.append(_finding('sibling_out_of_range', index, sibling=sibling))
     roots = [index for index, parent in enumerate(parents) if parent == -1]
-    if count and len(roots) != 1:
+    # An edited or recovered tree must never inherit an exemption by name alone.
+    reserved = getattr(model, 'reservedSlot', None)
+    if reserved is not None:
+        dummy = detachedDummy(nodes)
+        if dummy is None or dummy.idx != reserved or any(n.idx != i for i, n in enumerate(nodes)):
+            reserved = None
+    if count and len(roots) != 1 and reserved is None:
         findings.append(_finding('root_count', roots[0] if roots else -1, roots=roots))
     elif roots and roots[0] != 0:
         findings.append(_finding('root_index', roots[0]))
@@ -125,11 +135,14 @@ def auditHierarchyLinks(model) -> Dict:
             visited.add(index)
             stack.extend(reachedFrom.get(index, []))
         for index in range(count):
-            if index not in visited:
+            if index not in visited and index != reserved:
                 findings.append(_finding('unreachable', index))
 
-    return {'status': 'inconsistent' if findings else 'consistent', 'nodes': count, 'roots': roots,
-            'findings': findings}
+    report = {'status': 'inconsistent' if findings else 'consistent', 'nodes': count, 'roots': roots,
+              'findings': findings}
+    if reserved is not None:
+        report['reserved_slot'] = reserved
+    return report
 
 
 def main(argv=None) -> int:
