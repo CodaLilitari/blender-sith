@@ -1,6 +1,6 @@
 # Blender-Sith MCP companion
 
-The 1.4.0 companion includes `audit_motion` for layered poses and KEY transitions and `inspect_motion_routes` for static COG inspection. The local stdio server can trace COG animation calls, inspect and convert models, check KEY binding, run the [asset audits](#audit-tools), reseat KEYs, run regressions and package the extension. It uses the official Python MCP SDK. Blender jobs run in a fresh process using background Blender or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
+The 1.4.1 companion includes `audit_motion` for layered poses and KEY transitions and `inspect_motion_routes` for static COG inspection. The local stdio server can trace COG animation calls, inspect and convert models, check KEY binding, run the [asset audits](#audit-tools), reseat KEYs, run regressions and package the extension. It uses the official Python MCP SDK. Blender jobs run in a fresh process using background Blender or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
 
 The companion offers 23 tools by default. Adding explicit `character_roots` enables [seven character tools](character-tools.md) for local FBX and packed Blender rigs, including expression checks, mesh contact tests, matched stills and MP4 playback. Character inputs have their own allowlist.
 

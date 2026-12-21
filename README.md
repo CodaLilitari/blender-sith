@@ -18,7 +18,7 @@ Upstream provides the Sith Engine Toolkit for Blender, including 3DO model, KEY 
 This fork adds character-building tools for *Jedi Knight: Dark Forces II* and *Mysteries of the Sith*.
 Red (Claude) developed the character audits, export improvements and viewport pivot helpers. Coda maintains the fork with Andrei.
 
-**New in 1.4.0** · [Seam repair](docs/seam-closures.md) · [Companion models](docs/companion-models.md) · [UV checks and portrait baking](docs/texture-jobs.md) · [23 default MCP tools](docs/MCP.md)
+**[1.4.1](docs/release-1.4.1-coda.1.md) fixes final-interval KEY sampling and reserved JK 2.1 slots.** · [Seam repair](docs/seam-closures.md) · [Companion models](docs/companion-models.md) · [UV checks and portrait baking](docs/texture-jobs.md) · [23 default MCP tools](docs/MCP.md)
 
 ## Why this fork exists
 
@@ -32,7 +32,7 @@ moves that joint. Use those results to choose a mesh or animation edit, then che
 | Export a character for retail JK or MotS | Check each mesh against vertex, UV-vertex and face limits. Write paired 8-bit indexed and 16-bit RGB565 texture editions in one export. |
 | Check a batch of assets from a script or an agent | Run the same native-file audits from Python or use the optional local Model Context Protocol (MCP) companion. The current source also traces COG animation call sites from a loose file or packaged GOB/GOO. |
 
-Install the ZIP for your platform through Blender’s **Install from Disk** command. The fork uses the same extension ID, `sith`, as upstream, so choose one for each Blender extension repository. [GitHub downloads](https://github.com/CodaLilitari/blender-sith/releases/tag/v1.4.0-coda.1) · [GitLab downloads](https://gitlab.com/codalilitari/blender-sith/-/releases/v1.4.0-coda.1) · [MCP setup](docs/MCP.md)
+Install the ZIP for your platform through Blender’s **Install from Disk** command. The fork uses the same extension ID, `sith`, as upstream, so choose one for each Blender extension repository. [GitHub downloads](https://github.com/CodaLilitari/blender-sith/releases/tag/v1.4.1-coda.1) · [GitLab downloads](https://gitlab.com/codalilitari/blender-sith/-/releases/v1.4.1-coda.1) · [MCP setup](docs/MCP.md)
 
 ## How it differs from upstream
 
@@ -186,7 +186,7 @@ The audits also run without Blender, in Python 3.11+ with NumPy.
 
 The extension ZIP includes the Sith Audits panel, viewport pivot helpers and all 3DO, KEY and MAT export options. Install the optional [MCP companion](docs/MCP.md) from the same release tag.
 
-1. 📥 **Download** the chosen named extension ZIP from the [1.4.0 release](https://github.com/CodaLilitari/blender-sith/releases/tag/v1.4.0-coda.1), checking its hash. See the [release notes](docs/release-1.4.0-coda.1.md) and [package status](docs/platform-builds.md).
+1. 📥 **Download** the chosen named extension ZIP from the [1.4.1 release](https://github.com/CodaLilitari/blender-sith/releases/tag/v1.4.1-coda.1), checking its hash. See the [release notes](docs/release-1.4.1-coda.1.md) and [package status](docs/platform-builds.md).
 2. 🔧 **Open Blender** and go to `Edit > Preferences > Add-ons`
 3. 📂 **Install**: Click the dropdown menu (▼) at the top-right and select `Install from Disk...`
 4. 📁 **Select** the downloaded ZIP file
@@ -277,7 +277,7 @@ blender --background --factory-startup --python-exit-code 1 --python tests/run.p
 
 Both suites use standard-library `unittest` and synthetic fixtures. GitHub Actions
 configuration includes core jobs on Windows, macOS and Linux, and application
-tests in headless Blender on Linux. See the [release record](docs/release-1.4.0-coda.1.md) for validation links. Also run the retained [bounded fork/package checks](docs/agent-use.md),
+tests in headless Blender on Linux. See the [release record](docs/release-1.4.1-coda.1.md) for validation links. Also run the retained [bounded fork/package checks](docs/agent-use.md),
 binding exact source/ZIP hashes and measured runtimes. Use explicit runtime paths,
 isolated preferences and deadlines; keep environments/results outside Git trees.
 The MCP companion has its own unit tests and stdio checks; see [MCP verification](docs/MCP.md#verification).
@@ -285,7 +285,7 @@ See [tests/README.md](tests/README.md) for coverage, commands and interpolation 
 
 ## Links
 
-- 📦 [1.4.0 release](https://github.com/CodaLilitari/blender-sith/releases/tag/v1.4.0-coda.1) - Validation scope is recorded in the platform guide
+- 📦 [1.4.1 release](https://github.com/CodaLilitari/blender-sith/releases/tag/v1.4.1-coda.1) - Validation scope is recorded in the platform guide
 - 🧰 [Upstream Blender-Sith](https://github.com/smlu/blender-sith) - The Sith Engine Toolkit for Blender by Crt Vavros (smlu)
 - 🐛 [Upstream Issue Tracker](https://github.com/smlu/blender-sith/issues) - Report bugs or request features
 - 🌐 [Blender.org](https://www.blender.org/) - Get Blender
