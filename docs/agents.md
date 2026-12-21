@@ -6,7 +6,7 @@ stage, the rules to keep, how to read each report and how to report results. The
 runtimes and launchers are in [agent usage](agent-use.md). The MCP setup is in [MCP](MCP.md). The
 real faults behind each check are in the [modeling workflow](modeling-workflow.md).
 
-This guide covers the current source revision. Use the companion from the same checkout for the full set of audits. For the 1.3.0 release, use its [matching tagged source](https://github.com/CodaLilitari/blender-sith/tree/v1.3.0-coda.1) and the smaller tool set documented there.
+Use the [matching 1.4.0 source](https://github.com/CodaLilitari/blender-sith/tree/v1.4.0-coda.1) for the companion. Check the active server’s tool list and version before using a new job.
 
 ## Rules
 

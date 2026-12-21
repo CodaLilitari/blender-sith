@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from sith.motion_routes import MAX_COG, inspect_routes
 from mcp_server import characters
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 MAX_INPUT = 64 * 1024 * 1024
 MAX_LOG = 1024 * 1024
 MAX_REPORT = 256 * 1024
