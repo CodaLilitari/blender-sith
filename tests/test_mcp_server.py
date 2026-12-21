@@ -66,6 +66,20 @@ def two_boxes():
                       [("hip", -1, 0, (0, 0, 0)), ("torso", 0, 1, (0, 0, 0))])
 
 
+def tube(z0, z1, sides=8, radius=R):
+    """An open tube along z: two rings of ``sides`` vertices and the quads between them, facing out. No end faces."""
+    import math
+    ring = [(radius * math.cos(2 * math.pi * i / sides), radius * math.sin(2 * math.pi * i / sides)) for i in range(sides)]
+    vertices = [(x, y, z0) for x, y in ring] + [(x, y, z1) for x, y in ring]
+    return vertices, [(i, (i + 1) % sides, sides + (i + 1) % sides, sides + i) for i in range(sides)]
+
+
+def two_tubes():
+    """A thigh and a calf that are open tubes meeting in one ring at z = 0: eight shared edges, both ends open."""
+    return model_text([("thigh", *tube(0.0, 4 * H)), ("calf", *tube(-4 * H, 0.0))],
+                      [("thigh", -1, 0, (0, 0, 0)), ("calf", 0, 1, (0, 0, 0))])
+
+
 def key_text(tracks, joints=2, frames=10):
     """tracks: [(node, [(frame, (x, y, z))])] -> text KEY with position-only entries."""
     lines = ["# Synthetic test KEY", "SECTION: HEADER", "FLAGS 0x0", "TYPE 0x0", f"FRAMES {frames}", "FPS 15",
@@ -221,7 +235,7 @@ class ServiceTests(unittest.TestCase):
     def test_info_does_not_launch_runtime(self):
         info = self.service.info()
         self.assertEqual(info["transport"], "stdio")
-        self.assertEqual(len(info["tools"]), 18)
+        self.assertEqual(len(info["tools"]), 20)
         self.assertIn("inspect_motion_routes", info["tools"])
         self.assertTrue(set(server.AUDIT_TOOLS) <= set(info["tools"]))
         self.assertIn("No game-runtime compatibility claim", info["limits"])
@@ -631,6 +645,31 @@ class AuditInputTests(unittest.TestCase):
         ]
         for index, (message, call) in enumerate(calls):
             with self.subTest(case=index, message=message), self.assertRaisesRegex(ValueError, message):
+                call()
+        self.assertNoJob()
+
+    def test_seam_closure_parameters_are_checked_before_job_creation(self):
+        model, keys = str(self.model), str(self.keys)
+        (self.read / "role.pup").write_text("Mode=0\nstand A.key 0 0 0\n")
+        pup = str(self.read / "role.pup")
+        calls = [
+            ("target must be one of", lambda: self.service.close_seams(model, target="IJIM")),
+            ("height must be a finite number", lambda: self.service.close_seams(model, height=0)),
+            ("height must be a finite number", lambda: self.service.close_seams(model, height=True)),
+            ("rows must be a whole number", lambda: self.service.close_seams(model, rows=0)),
+            ("rows must be a whole number", lambda: self.service.close_seams(model, rows=1.0)),
+            ("min_edges must be a whole number", lambda: self.service.close_seams(model, min_edges=0)),
+            ("geoset must be a whole number", lambda: self.service.close_seams(model, geoset=64)),
+            ("give key_dir", lambda: self.service.close_seams(model, keys=["A.key"])),
+            ("give key_dir", lambda: self.service.close_seams(model, pup_path=pup)),
+            ("not both", lambda: self.service.close_seams(model, keys, keys=["A.key"], pup_path=pup)),
+            ("must be a .pup file", lambda: self.service.close_seams(model, keys, pup_path=model)),
+            ("must be a .3do file", lambda: self.service.close_seams(pup)),
+            ("must be a .3do file", lambda: self.service.audit_hierarchy_links(pup)),
+            ("no regular file named", lambda: self.service.close_seams(model, keys, keys=["absent.key"])),
+        ]
+        for message, call in calls:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 call()
         self.assertNoJob()
 
@@ -1079,6 +1118,116 @@ class AuditJobTests(unittest.TestCase):
         with forged("listed"):
             self.assertEqual(self.service.audit_budget(str(self.model))["status"], "invalid_report")
 
+    def test_hierarchy_links_of_a_sound_and_a_broken_node_table(self):
+        audit, full = self.assertPassed(self.service.audit_hierarchy_links(str(self.model)))
+        links = audit["hierarchy_links"]
+        self.assertEqual((links["status"], links["nodes"], links["roots"], links["issue_counts"], links["findings"]),
+                         ("consistent", 2, [0], {}, []))
+        # The hip claims two children and the torso names itself as its next sibling: the parent column says neither.
+        rows = two_boxes().splitlines()
+        self.assertTrue(rows[-2].startswith("0: ") and rows[-1].startswith("1: "))
+        hip, torso = rows[-2].split(), rows[-1].split()
+        hip[7], torso[6] = "2", "1"
+        broken = self.read / "broken.3do"
+        broken.write_text("\n".join(rows[:-2] + [" ".join(hip), " ".join(torso)]) + "\n")
+        audit, full = self.assertPassed(self.service.audit_hierarchy_links(str(broken)))
+        links = audit["hierarchy_links"]
+        self.assertEqual(links["status"], "inconsistent")
+        self.assertEqual(links["issue_counts"], {"child_count": 1, "sibling_cycle": 1})
+        self.assertEqual(sorted((row["kind"], row["node"]) for row in links["findings"]),
+                         [("child_count", 0), ("sibling_cycle", 0)])
+        self.assertEqual(full["hierarchy_links"]["findings"], links["findings"])
+        self.assertEqual(links["findings_total"], 2)
+
+    def tube_files(self):
+        """Two open tubes that meet in a ring, a KEY folder that bends them and one that never does, and a puppet."""
+        folder = self.read / "tubes"
+        keys = folder / "key"
+        keys.mkdir(parents=True)
+        model = folder / "leg.3do"
+        model.write_text(two_tubes())
+        (keys / "bend.key").write_text(lift_key(0.004))
+        (keys / "other.key").write_text(lift_key(0.0))
+        (folder / "leg.pup").write_text("Mode=0\nstand other.key 0 0 0\nwalk absent.key 0 0 0\n")
+        return model, keys, folder / "leg.pup"
+
+    def test_close_seams_writes_the_closed_model_into_the_job(self):
+        model, keys, _ = self.tube_files()
+        source = model.read_bytes()
+        result = self.service.close_seams(str(model), str(keys), keys=["bend.key"])
+        audit, full = self.assertPassed(result)
+        self.assertEqual(model.read_bytes(), source)
+        job = Path(result["job_directory"])
+        closed = audit["seam_closures"]
+        self.assertEqual((closed["status"], closed["keys"], closed["closures_made"], closed["closures_left_open"]),
+                         ("closed", 1, 2, 0))
+        self.assertEqual((closed["seams"], closed["seams_total"]),
+                         ([{"nodes": [0, 1], "names": ["thigh", "calf"], "shared_edges": 8}], 1))
+        self.assertEqual([(row["name"], row["neighbours"], row["closed_loop"], row["edges"], row["left_open"])
+                          for row in closed["closures"]],
+                         [("thigh", [1], True, 8, None), ("calf", [0], True, 8, None)])
+        self.assertEqual(closed["faces_added"], sum(row["faces_added"] for row in closed["closures"]))
+        self.assertEqual((closed["closures_carried"], closed["left_open_counts"], closed["written"]), (0, {}, True))
+        self.assertEqual(closed["read_back"]["budget"], "within_limits")
+        self.assertEqual(closed["read_back"]["hierarchy_nodes"], 2)
+        self.assertEqual(audit["inputs"]["keys"], {"count": 1, "read": 1})
+        self.assertNotIn("puppet_keys_not_found", closed)
+        # The complete rows (rim, steps tried, measures) are in report.json, not in the summary.
+        self.assertIn("steps_tried", full["seam_closures"]["closures"][0])
+        self.assertNotIn("steps_tried", closed["closures"][0])
+
+        # The written file, as the server checked it: one 3DO under the input's name, only in job/closed.
+        self.assertNotIn("outputs", audit)
+        output = job / "closed" / "leg.3do"
+        self.assertEqual(result["outputs"], [{"name": "leg.3do", "path": str(output), "size": output.stat().st_size,
+                                              "sha256": sha256(output)}])
+        self.assertEqual([path.name for path in (job / "closed").iterdir()], ["leg.3do"])
+        self.assertEqual(full["seam_closures"]["written"], str(output))
+        self.assertIn("Seam closures of leg.3do", output.read_text().splitlines()[0])
+        # Closing the closed model again finds nothing to do and writes nothing.
+        copy = self.read / "tubes" / "closed.3do"
+        copy.write_bytes(output.read_bytes())
+        again = self.service.close_seams(str(copy), str(keys), keys=["bend.key"])
+        audit, _ = self.assertPassed(again)
+        self.assertEqual((audit["seam_closures"]["status"], audit["seam_closures"]["written"]), ("unchanged", False))
+        self.assertEqual(again["outputs"], [])
+        self.assertEqual(list((Path(again["job_directory"]) / "closed").iterdir()), [])
+
+    def test_close_seams_reads_only_the_puppet_s_keys(self):
+        model, keys, puppet = self.tube_files()
+        # Every KEY of the folder: bend.key moves the calf against the thigh, so the ring is a joint.
+        audit, _ = self.assertPassed(self.service.close_seams(str(model), str(keys)))
+        self.assertEqual((audit["seam_closures"]["status"], audit["seam_closures"]["keys"]), ("closed", 2))
+        # The puppet plays other.key only, which never moves them: no joint, nothing closed, nothing written.
+        result = self.service.close_seams(str(model), str(keys), pup_path=str(puppet))
+        audit, full = self.assertPassed(result)
+        closed = audit["seam_closures"]
+        self.assertEqual((closed["status"], closed["keys"], closed["closures_made"]), ("unchanged", 1, 0))
+        self.assertEqual((closed["puppet_keys_not_found"], closed["puppet_keys_not_found_total"]), (["absent.key"], 1))
+        self.assertEqual(audit["inputs"]["keys"], {"count": 2, "read": 1})
+        self.assertEqual(result["inputs"]["puppet"]["sha256"], sha256(puppet))
+        self.assertEqual(result["inputs"]["keys"]["count"], 2)
+        self.assertEqual(result["outputs"], [])
+        # With no KEYs at all every seam counts as a joint.
+        audit, _ = self.assertPassed(self.service.close_seams(str(model)))
+        self.assertEqual((audit["seam_closures"]["status"], audit["seam_closures"]["keys"]), ("closed", 0))
+        self.assertEqual(audit["inputs"]["keys"], {"count": 0, "read": 0})
+
+    def test_close_seams_stops_on_keys_it_cannot_use(self):
+        model, keys, _ = self.tube_files()
+        # A puppet none of whose KEYs is in the folder: the wrong folder, not a model without joints.
+        stray = self.read / "tubes" / "stray.pup"
+        stray.write_text("Mode=0\nstand absent.key 0 0 0\n")
+        result = self.service.close_seams(str(model), str(keys), pup_path=str(stray))
+        self.assertEqual(result["status"], "process_failed")
+        self.assertIn("None of the 1 KEYs the puppet lists", result["diagnostic"])
+        self.assertNotIn("outputs", result)
+        (keys / "bad.key").write_text("not a KEY")
+        result = self.service.close_seams(str(model), str(keys))
+        self.assertEqual(result["status"], "process_failed")
+        self.assertIn("Seam closures", result["diagnostic"])
+        self.assertNotIn("outputs", result)
+
     def test_unreadable_model_fails_with_a_diagnostic(self):
         bad = self.read / "bad.3do"
         bad.write_text("not a model")
@@ -1234,7 +1383,8 @@ class AuditWorkerTests(unittest.TestCase):
                      if isinstance(node, ast.ImportFrom) and node.module}
         self.assertFalse(imported & {"bpy", "bmesh", "mathutils", "bpy_extras"}, imported)
         self.assertEqual(set(self.worker.AUDITS), {"budget", "segmentation", "articulation", "ground", "lint",
-                                                   "track_slots", "slot_ownership", "reseat", "materials", "editions", "motion"})
+                                                   "track_slots", "slot_ownership", "reseat", "materials", "editions", "motion",
+                                                   "hierarchy_links", "seam_closures"})
 
     def test_to_end_is_passed_only_when_asked_and_refused_by_an_older_addon(self):
         def current(key, step, toEnd=False):

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exercise the audit tools and reseat_keys through the official stdio client, with synthetic inputs only."""
+"""Exercise the audit tools, reseat_keys and close_seams through the official stdio client, with synthetic inputs only."""
 import argparse
 import asyncio
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -19,6 +20,13 @@ def box(lo, hi):
     corners = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
                (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
     return corners, [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+
+
+def tube(z0, z1, sides=8):
+    """An open tube along z: two rings of vertices and the quads between them, facing out. No end faces."""
+    ring = [(R * math.cos(2 * math.pi * i / sides), R * math.sin(2 * math.pi * i / sides)) for i in range(sides)]
+    return ([(x, y, z0) for x, y in ring] + [(x, y, z1) for x, y in ring],
+            [(i, (i + 1) % sides, sides + (i + 1) % sides, sides + i) for i in range(sides)])
 
 
 def model_text(meshes, nodes):
@@ -94,6 +102,10 @@ async def check(config_path, evidence):
                                  [(r * size + c, r * size + c + 1, (r + 1) * size + c + 1, (r + 1) * size + c)
                                   for r in range(size - 1) for c in range(size - 1)])], [("root", -1, 0)]),
                     encoding="utf-8")
+    # Two open tubes that meet in one ring: a seam with both ends open, for close_seams.
+    tubes = inputs / "tubes.3do"
+    tubes.write_text(model_text([("thigh", *tube(0.0, 4 * H)), ("calf", *tube(-4 * H, 0.0))],
+                                [("thigh", -1, 0), ("calf", 0, 1)]), encoding="utf-8")
     files = {"lift.key": lift(0.004), "still.key": lift(0.0),
              "stand.key": key_text([(0, [(0, (0, 0, 0))]), (1, [(0, (0, 0, 0))])]),
              "sink.key": key_text([(0, [(0, (0, 0, -0.01))]), (1, [(0, (0, 0, 0))])]),
@@ -162,12 +174,22 @@ async def check(config_path, evidence):
           "key_dir": str(role_keys)}, {"slot_ownership": "clear"}),
         ("reseat", "reseat_keys", {"model_path": str(kyle), "key_dir": str(kyle_keys),
                                    "stand_key": str(kyle_keys / "kystand1.key")}, {"reseat": "reseated"}),
+        ("hierarchy_links", "audit_hierarchy_links", {"path": str(roles / "owner.3do")},
+         {"hierarchy_links": "consistent"}),
+        ("seam_closures", "close_seams", {"model_path": str(tubes), "key_dir": str(keys), "keys": ["lift.key"]},
+         {"seam_closures": "closed"}),
+        ("seam_closures_no_joint", "close_seams", {"model_path": str(tubes), "key_dir": str(keys),
+                                                   "keys": ["still.key"]}, {"seam_closures": "unchanged"}),
     ]
+    # The tools that write files: the folder of the job they write into, and the names expected from each case.
+    writes = {"reseat": ("reseated", ["saber.key"]), "seam_closures": ("closed", ["tubes.3do"]),
+              "seam_closures_no_joint": ("closed", [])}
     summary, failures = {}, []
     async with Client(params) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
         missing = {"audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys",
-                   "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions", "audit_motion"} - tools
+                   "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions", "audit_motion",
+                   "audit_hierarchy_links", "close_seams"} - tools
         if missing:
             raise AssertionError(f"Missing audit tools: {sorted(missing)}")
         for label, tool, arguments, expected in cases:
@@ -180,16 +202,18 @@ async def check(config_path, evidence):
             audit = data["audit"]
             statuses = {section: audit[section]["status"] for section in expected}
             listing = data["inputs"].get("keys", {})
-            # Only reseat_keys writes files: the changed KEY, in its job's reseated folder.
+            # Only reseat_keys and close_seams write files: the changed KEY in its job's reseated folder, the
+            # closed model in its job's closed folder.
             outputs = data.get("outputs", [])
+            folder, names = writes.get(label, (None, []))
             if (any(want is not None and statuses[section] != want for section, want in expected.items())
                     or not data["source_unchanged"]
                     or sha256(data["report"]["path"]) != data["report"]["sha256"]
                     or any(item["sha256"] != sha256(Path(listing["folder"]) / item["name"])
                            for item in listing.get("files", []))
                     or ("model" in data["inputs"] and data["inputs"]["model"]["sha256"] != sha256(data["inputs"]["model"]["source"]))
-                    or [item["name"] for item in outputs] != (["saber.key"] if tool == "reseat_keys" else [])
-                    or any(Path(item["path"]).parent != Path(data["job_directory"]) / "reseated"
+                    or [item["name"] for item in outputs] != names
+                    or any(Path(item["path"]).parent != Path(data["job_directory"]) / str(folder)
                            or sha256(item["path"]) != item["sha256"] for item in outputs)):
                 failures.append(f"{label}: unexpected result {statuses}")
             summary[label] = {"statuses": statuses, "job": data["job_id"], "outputs": [item["name"] for item in outputs]}
@@ -200,6 +224,7 @@ async def check(config_path, evidence):
             "path_in_key_subset": ("lint_keys", {"key_dir": str(inputs), "keys": ["key/lift.key"]}),
             "reseat_without_seats": ("reseat_keys", {"model_path": str(kyle), "key_dir": str(kyle_keys)}),
             "to_end_without_test_poses": ("audit_segmentation", {"model_path": str(model), "to_end": True}),
+            "seam_keys_without_a_folder": ("close_seams", {"model_path": str(tubes), "keys": ["lift.key"]}),
             "slot_ownership_member_outside_a_gob": ("audit_slot_ownership", {
                 "reference_path": str(roles / "owner.3do"), "model_path": str(roles / "picker.3do"),
                 "key_dir": str(role_keys), "model_member": "3do/picker.3do"}),

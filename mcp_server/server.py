@@ -51,9 +51,12 @@ AUDIT_STATUSES = {
     "motion": {"measured", "within_limits", "over_limits", "insufficient_coverage"},
     "materials": {"clear", "review", "incompatible"},
     "editions": {"clear", "review", "incompatible"},
+    "hierarchy_links": {"consistent", "inconsistent"},
+    "seam_closures": {"closed", "partly_closed", "unchanged"},
 }
 AUDIT_TOOLS = ["audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys",
-               "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions", "audit_motion"]
+               "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions", "audit_motion",
+               "audit_hierarchy_links", "close_seams"]
 # Slot ownership: declared body joints, and the longest name a GOB directory entry holds.
 MAX_BODY_ENTRIES = 64
 MAX_MEMBER_NAME = 127
@@ -779,9 +782,9 @@ class Service:
         the complete report to ``report.json`` and the bounded summary returned here to ``result.json``.
 
         ``outputs`` names the one folder of the job that the audit writes files into (the reseat
-        pass: ``reseated``). The result must list every file there, and ``written_files`` checks
-        them before they are returned under ``outputs``. A result of any other audit that lists
-        outputs is refused.
+        pass: ``reseated``; seam closures: ``closed``). The result must list every file there, and
+        ``written_files`` checks them before they are returned under ``outputs``. A result of any
+        other audit that lists outputs is refused.
         """
         listings = ([keys] if keys is not None else []) + ([mats] if mats is not None else []) + [listing for _, _, listing in characters]
         # A packed model's archive is not copied: its member is bounded by MAX_INPUT, and the job is summed below.
@@ -1130,6 +1133,42 @@ class Service:
         return self.audit_job("reseat", parameters, {"reseat": AUDIT_STATUSES["reseat"]}, model=model, keys=listing,
                               reference=stand, outputs="reseated")
 
+    def audit_hierarchy_links(self, path):
+        return self.audit_job("hierarchy_links", {}, {"hierarchy_links": AUDIT_STATUSES["hierarchy_links"]},
+                              model=self.source(path))
+
+    def close_seams(self, model_path, key_dir=None, keys=None, pup_path=None, height=0.12, rows=1, min_edges=3,
+                    geoset=0, target="JKDF2"):
+        """Close the seams between a model's rigid pieces in a new job; the worker writes the 3DO into ``closed``.
+
+        The KEYs decide which seams are joints. With ``pup_path`` the whole of ``key_dir`` is
+        snapshotted and the worker reads only the KEYs the puppet lists; without it ``keys``
+        selects the KEYs (default: the folder). With no ``key_dir`` every seam counts as a joint.
+        The written file carries the input's file name, so it can replace it after review.
+        """
+        choice("target", target, ("JKDF2", "MOTS"))
+        height = number("height", height, 0.01, 2)
+        whole("rows", rows, 1, 4)
+        whole("min_edges", min_edges, 1, 64)
+        whole("geoset", geoset, 0, 63)
+        model = self.source(model_path)
+        puppet = self.source(pup_path, ".pup") if pup_path is not None else None
+        if key_dir is None:
+            if keys is not None or puppet is not None:
+                raise ValueError("keys and pup_path choose among the KEYs of key_dir; give key_dir")
+            listing = None
+        elif puppet is not None:
+            if keys is not None:
+                raise ValueError("Give keys or pup_path, not both: pup_path reads the KEYs the puppet lists")
+            listing = self.key_folder(key_dir)
+        else:
+            listing = self.key_folder(key_dir, keys)
+        parameters = {"output_name": model.name, "height": height, "rows": rows, "min_edges": min_edges,
+                      "geoset": geoset, "target": target,
+                      "comment": f"Seam closures of {model.name} by sith.model.seamClosures (MCP close_seams)."}
+        return self.audit_job("seam_closures", parameters, {"seam_closures": AUDIT_STATUSES["seam_closures"]},
+                              model=model, keys=listing, puppet=puppet, outputs="closed")
+
     def audit_mats(self, mat_paths=None, mat_dir=None, model_path=None, model_member=None, cmp_path=None,
                    sky_mats=None, check_stone_saturation=True):
         """Audit loose MAT files, a MAT directory, or every MAT referenced by a loose/packed 3DO."""
@@ -1328,6 +1367,18 @@ def create_server(service):
     def audit_editions(gob_8bit_path: str, gob_16bit_path: str, cmp_path: str | None = None) -> dict[str, Any]:
         """Audit paired 8-bit and 16-bit GOB editions (up to 1 GiB each): verifies identical entry sets, byte-identical non-MAT files (JKL, 3DO, KEY, PUP, DAT, CMP, etc.), 8-bit MATs in the 8-bit GOB, 16-bit opaque MATs in the 16-bit GOB, shared byte-identical 8-bit color-keyed MATs, and retail <=4-mip / <=256x256 / neutral-grey rules. Read audit.editions.status (clear, review, incompatible) and findings."""
         return invoke(service.audit_editions, gob_8bit_path, gob_16bit_path, cmp_path)
+
+    @server.tool()
+    def audit_hierarchy_links(path: str) -> dict[str, Any]:
+        """Hierarchy links of one allowlisted .3do: each node's first-child, next-sibling and child-count columns against its parent column. The engine walks a model by the child and sibling links and trusts the count; tools read the parent column; a file whose columns disagree draws or animates differently from what its tools show. Read audit.hierarchy_links.status (consistent, inconsistent), nodes, roots, issue_counts and findings; each finding names its node and kind (parent_out_of_range, parent_cycle, root_count, child_count, child_out_of_range, sibling_out_of_range, sibling_cycle, foreign_child, missing_child, unreachable). Run it after a split into companion models, a hierarchy transplant or any edit of the node table. Counts the file as stored and writes nothing."""
+        return invoke(service.audit_hierarchy_links, path)
+
+    @server.tool()
+    def close_seams(model_path: str, key_dir: str | None = None, keys: list[str] | None = None,
+                    pup_path: str | None = None, height: float = 0.12, rows: int = 1, min_edges: int = 3,
+                    geoset: int = 0, target: str = "JKDF2") -> dict[str, Any]:
+        """Seam closures: give the open rims of one .3do's rigid pieces a closing surface where two pieces meet at a joint, so a far bend shows surface and not the room through the open ends. Seams are edges two pieces share in the rest pose (min_edges or more). The KEYs decide which seams are joints: pieces that never move against each other in the KEYs read are left alone. Give key_dir with pup_path (the model's gameplay .pup): only the KEYs the puppet lists are read, audit.seam_closures.puppet_keys_not_found names any missing, and the job stops if none of them is in key_dir. A KEY made for another skeleton has tracks at node numbers that mean something else on this model, so do not give a whole stock folder without the puppet. Without pup_path, keys selects the KEYs (default: every .key in key_dir); with no key_dir every seam is closed. Each closure is tried at several depths and kept only where the rest pose stays as it was (rays, then pixels in 12 views); a closure that would take its mesh past the target's limits (JKDF2 or MOTS: 512 vertices, 768 texture vertices, 512 faces) goes to a piece that rides with it, or is left open with the reason. The closed model is written only inside the job directory (job/closed), under the input's file name; inputs are never changed, and nothing is written when the status is unchanged. outputs lists the written file with the size and SHA-256 the server checked; audit.seam_closures.read_back gives its counts and budget status after reading it back. Read audit.seam_closures.status (closed, partly_closed, unchanged), closures (those left open first, with left_open) and left_open_counts. It adds no node and changes no KEY, texture or existing face. It does not show that a joint looks closed: compare audit_articulation or renders before and after, and check the model in the game. About 10 s for a 20-node player with the 62 KEYs its puppet plays, 40 s for a 26-node one."""
+        return invoke(service.close_seams, model_path, key_dir, keys, pup_path, height, rows, min_edges, geoset, target)
 
     if service.character_roots:
         characters.register(server, service, invoke)

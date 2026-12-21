@@ -659,10 +659,100 @@ def audit_editions(request, progress):
     return inputs, {"editions": report}, {"editions": summary}
 
 
+def audit_hierarchy_links(request, progress):
+    """Red's hierarchy link audit (``sith.audit.hierarchylinks.auditHierarchyLinks``) on the model snapshot.
+
+    The engine walks a model by each node's first-child and next-sibling columns and takes the child
+    count on trust; the parent column is what tools read. The audit compares them.
+    """
+    links = native("audit.hierarchylinks")
+    progress.update(stage="loading model")
+    model, info = load_model(request["inputs"]["model"])
+    progress.update(stage="auditing")
+    report = links.auditHierarchyLinks(model)
+    counts = {}
+    for row in report["findings"]:
+        counts[row["kind"]] = counts.get(row["kind"], 0) + 1
+    summary = pick(report, ("status", "nodes"))
+    summary["issue_counts"] = counts
+    cut(summary, "roots", report["roots"])
+    cut(summary, "findings", report["findings"])
+    return {"model": info}, {"hierarchy_links": report}, {"hierarchy_links": summary}
+
+
+def close_seams(request, progress):
+    """Red's seam closures (``sith.model.seamClosures.closeSeamsFiles``); the closed 3DO is written into ``closed``.
+
+    The model and KEYs are the job's snapshots. With a puppet only the KEYs it lists are read from
+    the snapshot folder; without one every snapshot KEY is. A KEY or model that cannot be read stops
+    the job, and so does a puppet none of whose KEYs is in the folder, because which seams count as
+    joints depends on every KEY given. The written file is read back and counted against the
+    target's limits before it is reported.
+    """
+    seams = native("model.seamClosures")
+    budget = native("audit.budget")
+    parameters, inputs = request["parameters"], request["inputs"]
+    name = Path(parameters["output_name"]).name
+    if not name.lower().endswith(".3do"):
+        raise ValueError("The closed model needs a .3do file name")
+    folder = Path(request["result"]).with_name("closed")
+    folder.mkdir()
+    paths = [Path(path) for path in inputs.get("keys") or ()]
+    puppet = inputs.get("puppet")
+    progress.update(stage="loading model")
+    _, info = load_model(inputs["model"])
+    progress.update(stage="closing seams", keys_total=len(paths))
+    try:
+        report = seams.closeSeamsFiles(inputs["model"], folder / name, keyPaths=paths if paths else None,
+                                       puppetPath=puppet, comment=parameters["comment"],
+                                       geoset=parameters["geoset"], height=parameters["height"],
+                                       rows=parameters["rows"], minEdges=parameters["min_edges"],
+                                       target=parameters["target"])
+    except Exception as exc:  # every input here is required: report why one cannot be read or closed
+        raise ValueError(f"Seam closures: {type(exc).__name__}: {exc}"[:512]) from exc
+    progress.update(keys_done=len(paths))
+
+    made = [row for row in report["closures"] if "faces_added" in row]
+    left = [row for row in report["closures"] if "left_open" in row]
+    reasons = {}
+    for row in left:
+        reasons[row["left_open"]] = reasons.get(row["left_open"], 0) + 1
+    # One row per closure, those left open first. The rim, the steps tried and the measures stay in report.json.
+    rows = [{"node": row["node"], "name": row["name"], "mesh": row["mesh"], "neighbours": row["neighbours"],
+             "closed_loop": row["closed_loop"], "edges": row["edges"],
+             "faces_added": row.get("faces_added"), "shape": row.get("shape"),
+             "carried_by": (row.get("carried_by") or {}).get("name"), "left_open": row.get("left_open")}
+            for row in left + made]
+    summary = pick(report, ("status", "geoset", "height", "rows", "min_edges", "target", "keys", "closures_made",
+                            "closures_left_open", "faces_added", "vertices_added", "texture_vertices_added",
+                            "largest_mesh"))
+    summary["closures_carried"] = sum(1 for row in made if row.get("carried_by"))
+    summary["left_open_counts"] = reasons
+    summary["passes"] = len(report["passes"])
+    summary["written"] = report["written"] is not None
+    cut(summary, "closures", rows)
+    cut(summary, "seams", report["seams"])
+    cut(summary, "shared_meshes", report["shared_meshes"])
+    if "puppet_keys_not_found" in report:
+        cut(summary, "puppet_keys_not_found", report["puppet_keys_not_found"])
+    outputs = []
+    record = {"model": info, "keys": {"count": len(paths), "read": report["keys"]}}
+    if report["written"] is not None:
+        path = Path(report["written"])
+        data = path.read_bytes()
+        outputs.append({"name": path.name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        closed, back = load_model(path)
+        counted = budget.auditBudget(closed, parameters["target"])
+        summary["read_back"] = {**back, "budget": counted["status"], "budget_issue_counts": counted["issue_counts"]}
+    # "outputs" goes to the top level of result.json, where the server looks for written files.
+    return record, {"seam_closures": report}, {"seam_closures": summary, "outputs": outputs}
+
+
 AUDITS = {"budget": audit_budget, "segmentation": audit_segmentation, "articulation": audit_articulation,
           "ground": audit_ground, "lint": audit_lint, "track_slots": audit_track_slots,
           "slot_ownership": audit_slot_ownership, "reseat": audit_reseat,
-          "materials": audit_mats, "editions": audit_editions, "motion": audit_motion}
+          "materials": audit_mats, "editions": audit_editions, "motion": audit_motion,
+          "hierarchy_links": audit_hierarchy_links, "seam_closures": close_seams}
 
 
 def run(request):
