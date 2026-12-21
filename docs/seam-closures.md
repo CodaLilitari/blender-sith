@@ -113,7 +113,7 @@ The usual reasons a closure is left open:
 | `left_open` | What to do |
 | --- | --- |
 | fewer than 3 edges in this run | Nothing, usually: two pieces touch along a sliver. |
-| would take the mesh over a limit | Give the puppet's KEYs, so that the pieces that ride with it are known. If the report then says no piece that rides with it has room, split the piece (an overflow node, see [mesh limits](companion-models.md#mesh-limits)) and close again. |
+| would take the mesh over a limit | Give the puppet's KEYs, so that the pieces that ride with it are known. If the report then says no piece that rides with it has room, split the piece (an overflow node, see [mesh limits](companion-models.md#mesh-limits)) and close again. A new node raises the node count, so pad the KEYs the puppet plays to `JOINTS 64` (`padKeyFilesJoints64`) as that section says. |
 | every step left to try shows over the skin in the rest pose | The rim is far from flat, or the source had two shells there (a boot under a trouser leg). Model that joint by hand. |
 | rim edges without a textured face | The rim's faces carry no texture vertices. |
 | the run passes one place twice | Two openings touch at a point. Separate them in the source. |
@@ -200,7 +200,9 @@ their parents:
 | Left open at a mesh limit, on joints | 36 | 6 |
 | Left open, all reasons | 225 | 79 |
 
-The 6 are on one torso that is full and has nothing riding with it. The detached-region sweep gives
+The 6 are on one torso that is full and has nothing riding with it. Closing them takes an overflow node on
+that torso and the package's 358 KEYs padded to `JOINTS 64`, as the report table above says; that was not
+built. The detached-region sweep gives
 every one of the 16 the verdict it gave the script's body. The rest pose is identical to the
 unchanged body on 11 and differs by 2 or 3 pixels on 5, and no room pixel opened. Room pixels closed
 over the sampled walk rise by half on two bodies whose neck ring is now closed, by 11% on one whose

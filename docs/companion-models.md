@@ -186,6 +186,14 @@ Pass `textureKeys` (each corner's UV pair, say) to have texture vertices counted
 vertex per distinct UV pair, so a part cut along many UV seams can pass 768 while its vertices and faces fit.
 Without `textureKeys` the split does not see that; `auditBudget` on the finished part does.
 
+An overflow node raises the model's node count, and the KEYs the model plays were written for the old count.
+[Declare JOINTS equal to the node count](modeling-workflow.md#custom-keys): with fewer, retail reads past the
+KEY's track array before it checks the bound. It plays, and padding costs nothing.
+`sith.key.keyWriter.padKeyFilesJoints64` rewrites text KEYs with `JOINTS 64` into a new folder and leaves `NODES`
+and every track as they were; `lintKeyHeader` reports `joints_below_model` for a KEY that was missed
+([KEY lint](audits/keylint.md)). Pad everything the puppet plays, stock KEYs included, and ship the padded copies
+with the model.
+
 ## Checks
 
 | Check | Call |
