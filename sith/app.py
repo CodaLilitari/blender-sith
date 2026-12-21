@@ -681,7 +681,7 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
 
     sync_mesh_list: bpy.props.BoolProperty(
         name        = 'Sync Mesh List with Node Hierarchy',
-        description = 'Number meshes in hierarchy-node order and update every node mesh reference.\n\nEmpty joints use no mesh slot, so mesh IDs do not always equal node IDs. When disabled, keep Blender traversal mesh order; hierarchy node IDs and KEY animation bindings remain independent.',
+        description = 'Number meshes in hierarchy-node order and update every node mesh reference.\n\nEmpty joints use no mesh slot. Disable to keep Blender traversal order, or original mesh IDs on imported JK player models with a detached dummy slot. KEY animation bindings remain independent.',
         default     = True,
     )
 

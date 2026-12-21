@@ -111,6 +111,15 @@ def import3do(file_path: Union[Path, str], mat_dirs: List[Union[Path, str]] = []
             baseObj[kModel3doRadius] = model.radius
             if logicalUVSize:
                 baseObj[kModel3doLogicalUVSize] = logicalUVSize
+            # A strict JK player import may reserve an isolated, meshless
+            # attachment slot. Never infer one from incomplete recovery data.
+            if (fileVersion == model3doLoader.Model3doFileVersion.Version2_1
+                    and not allowErrors and not diagnostics
+                    and all(n.idx == i for i, n in enumerate(model.meshHierarchy))):
+                dummy = detachedDummy(model.meshHierarchy)
+                if dummy is not None:
+                    dummy.obj[kModel3doDetachedSlot] = dummy.idx
+                    baseObj[kModel3doDetachedMeshes] = [n.meshIdx for n in model.meshHierarchy]
             if model.binaryData is not None:
                 baseObj[kModel3doBinaryModel] = json.dumps(model.binaryData)
             if importRadiusObj:

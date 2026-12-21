@@ -82,6 +82,13 @@ Recovery may leave missing geometry or joints.
 
 Disable **Sync Mesh List with Node Hierarchy** to keep Blender traversal order instead.
 
+Some JK 2.1 player models reserve one isolated, meshless `$$$dummy` hip slot
+beside the main tree. Import the original 3DO with recovery off to retain that
+slot and its attachment frame. Keep the joint numbering and the empty slot
+intact. For these imports, disabling mesh sync restores the original mesh IDs
+when every mesh has its own joint. Leave sync on to number meshes in joint
+order. A new second root, a detached mesh or a subtree still blocks export.
+
 Every 2.1 export is checked against the retail JKDF2/MOTS limits: 512 vertices,
 768 texture vertices and 512 faces per mesh, 24 corners per face, 4 geosets and
 64 joints. The check counts the exported model: vertices split at sharp edges

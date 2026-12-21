@@ -85,6 +85,9 @@ def export3do(obj: bpy.types.Object, path: str, version: Model3doFileVersion, uv
             logicalUVSize=logicalUVSize if version == Model3doFileVersion.Version2_1 else 0)
         if not model3do.meshHierarchy:
             raise ValueError('No exportable joints were found; select a model hierarchy, not only radius helpers.')
+        if (version != Model3doFileVersion.Version2_1
+                and sum(n.parentIdx == -1 for n in model3do.meshHierarchy) != 1):
+            raise ValueError('Model hierarchy must have exactly one root outside JK 2.1')
         if version != Model3doFileFormat.GrimFandango:
             # The ordinary Sith export targets do not understand Grim's SHADOW
             # keyword. Keep it in the Blender model, but not in those files.
@@ -741,6 +744,20 @@ def _sync_model_meshes(model: Model3do):
         geoset.meshes = new_meshes
 
 
+def _restore_slot_mesh_order(model, slots):
+    """Keep independent mesh numbers for an imported JK dummy-slot layout."""
+    meshes = model.geosets[0].meshes
+    if (len(slots) != len(model.meshHierarchy)
+            or sorted(i for i in slots if i >= 0) != list(range(len(meshes)))
+            or any((node.meshIdx < 0) != (i < 0) for node, i in zip(model.meshHierarchy, slots))):
+        raise ValueError('Cannot restore source mesh IDs after a layout change. Enable Sync Mesh List.')
+    original = list(meshes)
+    for node, index in zip(model.meshHierarchy, slots):
+        if index >= 0:
+            meshes[index] = original[node.meshIdx]
+            meshes[index].idx = node.meshIdx = index
+
+
 def makeModel3doFromObj(name: str, obj: bpy.types.Object, uvAbsolute: bool = False, exportVertexColors: bool = False, sync_mesh_list: bool = True, hierarchyOnly: bool = False, *, bakePivots=False, logicalUVSize: Optional[int] = None):
     """Collect local geometry and hierarchy; hierarchyOnly also serves KEY export."""
     if obj.type not in ('MESH', 'EMPTY'):
@@ -780,13 +797,22 @@ def makeModel3doFromObj(name: str, obj: bpy.types.Object, uvAbsolute: bool = Fal
 
     # 2. Normalize node order before assigning optional mesh order. KEY uses this
     # same node layout but needs neither mesh extraction nor geometry bounds.
-    model.reorderNodes(requireRoot=not hierarchyOnly)
+    # Only the original isolated EMPTY may sit beside the connected tree.
+    # Recheck current links and slot numbers before normalizing any indices.
+    slots = obj.get(kModel3doDetachedMeshes)
+    dummy = detachedDummy(model.meshHierarchy) if slots is not None and not hierarchyOnly else None
+    preserve = (dummy is not None and dummy.obj.type == 'EMPTY'
+                and dummy.obj.get(kModel3doDetachedSlot) == dummy.idx
+                and len(slots) == len(model.meshHierarchy) and slots[dummy.idx] == -1)
+    model.reorderNodes(requireRoot=not hierarchyOnly and not preserve)
     if hierarchyOnly:
         return model
 
-    # With sync disabled, retain traversal mesh order and independent node IDs.
+    # With sync disabled, retain the imported slot map when available.
     if sync_mesh_list:
         _sync_model_meshes(model)
+    elif preserve:
+        _restore_slot_mesh_order(model, slots)
 
     # 3. Ensure mesh culling spheres enclose the geometry actually written.
     for mesh in model.geosets[0].meshes:
