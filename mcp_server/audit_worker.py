@@ -5,8 +5,7 @@
 The server writes one request that names an audit from a fixed set, the snapshot files of its job and
 parameters it has already checked. The worker runs in the configured runtime (background Blender or
 Python with bpy), because that runtime supplies the NumPy the add-on uses inside Blender. It loads the
-configured add-on's native resource modules by path. It does not register the add-on, import bpy or
-touch Blender data.
+configured add-on's native resource modules by path. Only the optional PNG input decoder uses Blender data, inside the isolated worker.
 
 It writes three files beside the request:
 
@@ -17,7 +16,7 @@ It writes three files beside the request:
 - ``progress.json``: the stage and the KEYs done so far, rewritten as the audit runs, so that a job
   stopped at its deadline can say how far it got.
 
-The KEY reseat pass is the one audit that writes files, and only into ``reseated`` beside the request:
+Texture previews and MAT bakes write to ``textures``. The KEY reseat pass writes only into ``reseated`` beside the request:
 a reseated copy of each KEY that changes. ``result.json`` then lists every file there under
 ``outputs`` by name, with its size and SHA-256, and the server checks them before it reports them.
 The pass also copies the stand KEY's snapshot into ``stand`` under the stand KEY's own name, because
@@ -659,7 +658,89 @@ def audit_editions(request, progress):
     return inputs, {"editions": report}, {"editions": summary}
 
 
-AUDITS = {"budget": audit_budget, "segmentation": audit_segmentation, "articulation": audit_articulation,
+def texture_job(request, progress):
+    """Native geometry, explicit MAT snapshots and fixed-name job outputs only."""
+    kind, inputs, params = request["kind"], request["inputs"], request["parameters"]
+    uv = native("audit.uv_coverage")
+    info = {}
+    if inputs.get("model"):
+        progress.update(stage="reading native model")
+        model, info = load_model(inputs["model"])
+        logical = params["logical_size"]
+        if info["format_version"] != 2.1:
+            if logical not in (0, 1):
+                raise ValueError("Only version 2.1 supports logical UV size limits")
+            logical = 1
+    if kind == "uv_coverage":
+        progress.update(stage="testing texel centres")
+        report = uv.auditUvCoverage(model, uv.readUvDimensions(inputs["mats"]),
+                                    logical_size=logical, mip_levels=params["mip_levels"],
+                                    swatch_materials=params["swatch_materials"], detail_limit=None)
+        summary = pick(report, ("status", "counts", "per_level", "logical_size", "mip_levels"))
+        cut(summary, "examples", report["examples"], 32)
+        cut(summary, "materials", report["materials"], 8)
+        return info, {kind: report}, {kind: summary}
+
+    texture = native("audit.texture")
+    files = {}
+    if inputs.get("model"):
+        progress.update(stage="previewing MAT colours and joints")
+        key = native("key.keyLoader").loadKey(inputs["reference"]) if inputs.get("reference") else None
+        surface = texture.loadSurface(model, inputs["mats"], logical_size=logical, palette=inputs.get("cmp"),
+                                      level=params.get("mip", 0), key=key, frame=params.get("frame", 0))
+        albedo, parts, report, camera = texture.preview(surface, **params["camera"])
+        files.update({"albedo.png": texture.pngBytes(albedo), "joints.png": texture.pngBytes(parts)})
+        report.update(status="rendered", frame=params.get("frame"), posed=key is not None)
+    if kind == "rgb565":
+        progress.update(stage="reading PNG")
+        pixels = native("material.png_source").loadPng(inputs["png"], mask=bool(inputs.get("model")))
+        extra = {}
+        if inputs.get("model"):
+            progress.update(stage="projecting visible masked texels")
+            names = [Path(name.replace("\\", "/")).name.casefold() for name in model.materials]
+            name = params["material"].casefold()
+            if names.count(name) != 1:
+                raise ValueError("Select one unique material basename in the model")
+            source = next(p for p in inputs["mats"] if Path(p).name.casefold() == name)
+            original = native("material.mat").readMatRaw(source)
+            texture.checkTarget(original)
+            pixels, painted, extra = texture.project(surface, camera, names.index(name), pixels,
+                                            params["anchors"], strength=params["strength"])
+        progress.update(stage="encoding RGB565")
+        writer = native("material.matWriter")
+        h, w = pixels.shape[:2]
+        data = writer.encodeMat([writer.MatCel(w, h, pixels[::-1])], "RGB565", maxMips=params["max_mips"],
+                                rgb565DitherSeed=params["dither_seed"])
+        if inputs.get("model"):
+            data = texture.preserveOutsideMask(original, data, painted)
+        decoded = native("material.mat").readMatRaw(data)
+        levels = decoded.cels[0].levels
+        files["baked.mat"] = data
+        report = dict(extra, status="baked", width=w, height=h, levels=len(levels),
+                      mip_bytes=[len(b) for b in levels], exceeds_retail_dimensions=max(w, h) > 256)
+    folder = Path(request["result"]).parent / "textures"
+    folder.mkdir()
+    if kind == "rgb565":
+        (folder / "baked.mat").write_bytes(files.pop("baked.mat"))
+        page, _, _ = texture._page(folder / "baked.mat", None, 0)
+        files["decoded.png"] = texture.pngBytes(page[:, :, :3])
+        if inputs.get("model"):
+            surface.pages[names.index(name)] = page
+            result = texture.preview(surface, **params["camera"])[0]
+            files["after.png"] = texture.pngBytes(result)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    outputs = [{"name": path.name, "size": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+               for path in sorted(folder.iterdir())]
+    summary = {k: v for k, v in report.items() if k not in ("actual_levels", "visible_nodes")}
+    if "visible_nodes" in report:
+        cut(summary, "visible_nodes", report["visible_nodes"])
+    return info, {kind: report, "outputs": outputs}, {kind: summary, "outputs": outputs}
+
+
+
+AUDITS = {"uv_coverage": texture_job, "material_preview": texture_job, "rgb565": texture_job,
+          "budget": audit_budget, "segmentation": audit_segmentation, "articulation": audit_articulation,
           "ground": audit_ground, "lint": audit_lint, "track_slots": audit_track_slots,
           "slot_ownership": audit_slot_ownership, "reseat": audit_reseat,
           "materials": audit_mats, "editions": audit_editions, "motion": audit_motion}

@@ -270,17 +270,33 @@ def neutralRgb565Green(red):
     return int(chosen) if np.ndim(red) == 0 else chosen.astype(np.uint32)
 
 
-def _packed(pixels, info, *, neutralGreys=True):
-    if (neutralGreys and info.bpp == 16 and info.red_bpp == 5 and info.green_bpp == 6
-            and info.blue_bpp == 5 and info.alpha_bpp == 0):
-        red = np.floor(pixels[..., 0] * 31 + 0.5).astype(np.uint32)
-        green = np.floor(pixels[..., 1] * 63 + 0.5).astype(np.uint32)
-        blue = np.floor(pixels[..., 2] * 31 + 0.5).astype(np.uint32)
-        neutral = ((np.abs(pixels[..., 0] - pixels[..., 1]) <= 1e-6)
-                   & (np.abs(pixels[..., 1] - pixels[..., 2]) <= 1e-6)
-                   & (red == blue))
-        if np.any(neutral):
-            green = np.where(neutral, neutralRgb565Green(red), green)
+def _rgb565_threshold(shape, seed, coverage):
+    """Jitter the rounding threshold by up to 0.455 steps, shared by R/G/B to limit chroma noise."""
+    # Anchor to the stored top row. Keep the pattern stable across animated cels
+    # and independent of the user's global RNG state and any other exports.
+    rng = np.random.Generator(np.random.PCG64(seed))
+    threshold = np.flip(rng.random(shape, dtype=np.float32), axis=0)
+    threshold -= 0.5
+    threshold *= 0.91
+    threshold += 0.5
+    if coverage is not None:
+        threshold[coverage < 0.5] = 0.5
+    return threshold
+
+
+def _packed(pixels, info, *, neutralGreys=True, rgb565DitherSeed=None, coverage=None):
+    if info == kMatColorFormats['RGB565']:
+        threshold = (0.5 if rgb565DitherSeed is None else
+                     _rgb565_threshold(pixels.shape[:2], rgb565DitherSeed, coverage))
+        red = np.floor(pixels[..., 0] * 31 + threshold).astype(np.uint32)
+        green = np.floor(pixels[..., 1] * 63 + threshold).astype(np.uint32)
+        blue = np.floor(pixels[..., 2] * 31 + threshold).astype(np.uint32)
+        if neutralGreys:
+            neutral = ((np.abs(pixels[..., 0] - pixels[..., 1]) <= 1e-6)
+                       & (np.abs(pixels[..., 1] - pixels[..., 2]) <= 1e-6)
+                       & (red == blue))
+            if np.any(neutral):
+                green[neutral] = neutralRgb565Green(red[neutral])
         words = (red << info.red_shl) | (green << info.green_shl) | (blue << info.blue_shl)
     else:
         words = np.zeros(pixels.shape[:2], dtype=np.uint32)
@@ -297,7 +313,7 @@ def _packed(pixels, info, *, neutralGreys=True):
 
 
 def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, grim=False, dither=False,
-              avoidFullbright=False, maxMips=kRetailMaxMips, neutralGreys=True):
+              avoidFullbright=False, maxMips=kRetailMaxMips, neutralGreys=True, rgb565DitherSeed=None):
     """Encode editable cel pixels, not Blender shaders. HDR values clamp to [0,1].
 
     Every input cel uses normalized numeric channels in the decoder's domain.
@@ -313,6 +329,12 @@ def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, gr
     either dimension reaches 1 pixel. Pass ``maxMips=1`` (or use ``encodeSkyMat``) for sky
     textures so retail does not select a tiny mip at infinity.
 
+    ``rgb565DitherSeed`` (RGB565 only) enables seeded dithering for smooth ramps.
+    Pass a nonnegative 31-bit integer, including zero. None preserves nearest rounding.
+    Each mip uses its own unquantized filtered pixels and seed plus the level index.
+    A cel's optional ``ditherMask`` works as for Indexed output. The same pattern
+    applies to all cels of identical dimensions. Neutral grey correction still applies.
+
     ``dither=True`` (Indexed only) replaces the nearest entry with an ordered 4x4
     (Bayer) pattern of two entries where the pattern's average is enough closer to
     the source colour to outweigh its contrast; see ``_dither_choices``. A cel's ``ditherMask``
@@ -323,7 +345,7 @@ def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, gr
     table, dithering never adds a fullbright entry (``_fullbright``) that nearest colour
     would not use: a texel whose nearest entry is fullbright stays solid, and the others
     dither among the other entries. The result depends only on the pixels, the mask and
-    the palette. Without ``dither`` the output is unchanged.
+    the palette. Without ``dither`` the Indexed output is unchanged.
 
     ``avoidFullbright=True`` (Indexed only) keeps fullbright entries out of nearest colour
     and dithering alike, for surfaces that must take shadow; it needs a palette with a light
@@ -335,8 +357,13 @@ def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, gr
         raise ValueError('MAT maxMips must be an integer from 1 to 32')
     if grim and encoding != 'INDEXED':
         raise ValueError('Grim Fandango MAT textures require Indexed encoding')
+    if rgb565DitherSeed is not None:
+        if encoding != 'RGB565':
+            raise ValueError('rgb565DitherSeed applies only to RGB565 MAT encoding')
+        if type(rgb565DitherSeed) is not int or not 0 <= rgb565DitherSeed <= 0x7fffffff:
+            raise ValueError('rgb565DitherSeed must be an integer from 0 to 2147483647')
     if dither and encoding != 'INDEXED':
-        raise ValueError('Dithering applies only to Indexed MAT encoding')
+        raise ValueError('dither=True applies only to Indexed MAT encoding')
     if avoidFullbright and encoding != 'INDEXED':
         raise ValueError('Avoiding fullbright colours applies only to Indexed MAT encoding')
     cels = list(cels)
@@ -362,10 +389,11 @@ def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, gr
             raise ValueError('MAT cel must contain finite RGBA pixels matching its dimensions')
         pixels = np.clip(pixels.reshape((height, width, 4)), 0, 1)
         transparent = encoding == 'INDEXED' and bool(np.any(pixels[..., 3] < 0.5))
-        if getattr(cel, 'ditherMask', None) is not None and not dither:
-            raise ValueError('A MAT dither mask requires dither=True')
+        hasMask = getattr(cel, 'ditherMask', None) is not None
+        if hasMask and not dither and rgb565DitherSeed is None:
+            raise ValueError('A MAT dither mask requires dither=True or an RGB565 dither seed')
         levels = [pixels]
-        coverage = [_dither_mask(cel, width, height) if dither else None]
+        coverage = [_dither_mask(cel, width, height) if dither or hasMask else None]
         # Grim readers advance to the next cel directly after its base pixels.
         if generateMipmaps and not grim:
             # JK/MotS have four texture slots and right-shift both dimensions.
@@ -373,9 +401,11 @@ def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, gr
                 levels.append(_next_mip(levels[-1], encoding == 'INDEXED' or info.alpha_bpp > 0))
                 coverage.append(None if coverage[-1] is None else _next_coverage(coverage[-1]))
         output.extend(mmm_serf.pack(width, height, int(transparent), 0, 0, len(levels)))
-        for level, masked in zip(levels, coverage):
+        for index, (level, masked) in enumerate(zip(levels, coverage)):
             if colors is None:
-                output.extend(_packed(level, info, neutralGreys=neutralGreys))
+                seed = None if rgb565DitherSeed is None else rgb565DitherSeed + index
+                output.extend(_packed(level, info, neutralGreys=neutralGreys,
+                                      rgb565DitherSeed=seed, coverage=masked))
             else:
                 output.extend(_indexed(level, colors, transparent, None if masked is None else masked >= 0.5,
                                        fullbright, avoidFullbright))
@@ -383,7 +413,8 @@ def encodeMat(cels, encoding='RGBA32', palette=None, *, generateMipmaps=True, gr
 
 
 def encodeSkyMat(cels, encoding='RGBA32', palette=None, *, dither=False, avoidFullbright=False,
-                 neutralGreys=True):
+                 neutralGreys=True, rgb565DitherSeed=None):
     """Sky texture preset: emit 1 mip level so retail never selects a tiny mip at infinity."""
     return encodeMat(cels, encoding, palette, generateMipmaps=False, grim=False, dither=dither,
-                     avoidFullbright=avoidFullbright, maxMips=kSkyMaxMips, neutralGreys=neutralGreys)
+                     avoidFullbright=avoidFullbright, maxMips=kSkyMaxMips, neutralGreys=neutralGreys,
+                     rgb565DitherSeed=rgb565DitherSeed)

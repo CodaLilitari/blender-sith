@@ -36,13 +36,17 @@ kDefaultVertexColor = Vector4f(0.0, 0.0, 0.0, 1.0)
 kHNDefaultFlags     = 0
 kHNDefaultType      = 0
 
-def export3do(obj: bpy.types.Object, path: str, version: Model3doFileVersion, uvAbsolute: bool, exportVertexColors: bool, sync_mesh_list: bool, *, bakePivots=False, warnings=None, exportTextures=False, textureEncoding='RGBA32', texturePalette='', overwriteTextures=False, generateMipmaps=True, textureDirectory='mat', detailLevels=1, failOverBudget=False, textureDither=False, textureEditions=False, textureDirectory8bit='mat8', textureDirectory16bit='mat16', textureAvoidFullbright=False, textureMaxMips=4, textureNeutralGreys=True, classicScalar21=False, sortWalkableFacesFirst=False):
+def export3do(obj: bpy.types.Object, path: str, version: Model3doFileVersion, uvAbsolute: bool, exportVertexColors: bool, sync_mesh_list: bool, *, bakePivots=False, warnings=None, exportTextures=False, textureEncoding='RGBA32', texturePalette='', overwriteTextures=False, generateMipmaps=True, textureDirectory='mat', detailLevels=1, failOverBudget=False, textureDither=False, textureEditions=False, textureDirectory8bit='mat8', textureDirectory16bit='mat16', textureAvoidFullbright=False, textureMaxMips=4, textureNeutralGreys=True, classicScalar21=False, sortWalkableFacesFirst=False, logicalUVSize: Optional[int] = None, textureRgb565DitherSeed=None):
     """Build the resource from a Blender model, then write the requested version.
 
     ``detailLevels`` writes that many identical geosets, 1 to 4 (``setDetailLevels``).
     A 2.1 (JKDF2/MOTS) export checks the emitted model against the retail limits in
     ``sith.audit.budget``: problems become warnings, or stop the export before any file
     is written when ``failOverBudget`` is set. Other formats are not checked.
+
+    For absolute text 2.1 UVs, ``logicalUVSize`` caps each image dimension independently.
+    Omit to reuse the imported model's limit (physical pixels for ordinary models).
+    Pass 0 to override an inherited limit with physical dimensions.
 
     ``textureEditions`` writes each MAT twice with the same name: Indexed 8-bit with the
     CMP into ``textureDirectory8bit`` and RGB565 16-bit into ``textureDirectory16bit``.
@@ -55,6 +59,7 @@ def export3do(obj: bpy.types.Object, path: str, version: Model3doFileVersion, uv
     ``textureDither`` dithers Indexed output (``encodeMat``). ``textureAvoidFullbright`` keeps
     the palette entries the CMP never darkens out of Indexed output (``encodeMat``'s
     ``avoidFullbright``). Both apply to the 8-bit edition only.
+    Set ``textureRgb565DitherSeed`` to an integer to dither RGB565 independently.
     """
     with BenchmarkMeter(' done in {:.4f} sec.'):
         print("exporting 3DO: %r..." % (path), end="")
@@ -67,12 +72,17 @@ def export3do(obj: bpy.types.Object, path: str, version: Model3doFileVersion, uv
             raise ValueError('8-bit and 16-bit MAT editions are for JKDF2/MOTS; Grim Fandango uses Indexed MATs only')
         if exportTextures and textureDither and not textureEditions and textureEncoding != 'INDEXED':
             raise ValueError('Dithering applies to Indexed textures; select Indexed encoding or both editions')
+        if exportTextures and textureRgb565DitherSeed is not None and not textureEditions and textureEncoding != 'RGB565':
+            raise ValueError('RGB565 dithering requires RGB565 encoding or both editions')
         if exportTextures and textureAvoidFullbright and not textureEditions and textureEncoding != 'INDEXED':
             raise ValueError('Avoiding fullbright colours applies to Indexed textures; select Indexed encoding or both editions')
 
         bpy.path.ensure_ext(path, '.3do')
         model_name = os.path.basename(path)
-        model3do = makeModel3doFromObj(model_name, obj, uvAbsolute=uvAbsolute, exportVertexColors=exportVertexColors, sync_mesh_list=sync_mesh_list, bakePivots=bakePivots)
+        model3do = makeModel3doFromObj(
+            model_name, obj, uvAbsolute=uvAbsolute, exportVertexColors=exportVertexColors,
+            sync_mesh_list=sync_mesh_list, bakePivots=bakePivots,
+            logicalUVSize=logicalUVSize if version == Model3doFileVersion.Version2_1 else 0)
         if not model3do.meshHierarchy:
             raise ValueError('No exportable joints were found; select a model hierarchy, not only radius helpers.')
         if version != Model3doFileFormat.GrimFandango:
@@ -114,8 +124,11 @@ def export3do(obj: bpy.types.Object, path: str, version: Model3doFileVersion, uv
                 raise ValueError('The 8-bit and 16-bit MAT directories must differ: both editions use the same file names')
             textures = (prepareMatExports(materials, indexedFolder, 'INDEXED', palette, dither=textureDither,
                                           avoidFullbright=textureAvoidFullbright, edition='8-bit edition', **options)
-                        + prepareMatExports(materials, colorFolder, 'RGB565', '', edition='16-bit edition', **options))
+                        + prepareMatExports(materials, colorFolder, 'RGB565', '', edition='16-bit edition',
+                                            rgb565DitherSeed=textureRgb565DitherSeed, **options))
         else:
+            if textureEncoding == 'RGB565':
+                options['rgb565DitherSeed'] = textureRgb565DitherSeed
             textures = prepareMatExports(materials, _texture_folder(textureDirectory, destination, 'mat'),
                                          textureEncoding, palette, grim=version == Model3doFileFormat.GrimFandango,
                                          dither=textureDither, avoidFullbright=textureAvoidFullbright, **options)
@@ -255,7 +268,7 @@ def _scaled_normal(normal, scale):
     return Vector3f(*(value / length for value in result)) if length else Vector3f(0.0, 0.0, 0.0)
 
 
-def _model3do_add_mesh(model: Model3do, obj: bpy.types.Object, scale: mathutils.Vector, uvAbsolute: bool, exportVertexColors: bool, geometryMode=GeometryMode.Texture, *, bakePivots=False) -> int:
+def _model3do_add_mesh(model: Model3do, obj: bpy.types.Object, scale: mathutils.Vector, uvAbsolute: bool, exportVertexColors: bool, geometryMode=GeometryMode.Texture, *, bakePivots=False, logicalUVSize=0) -> int:
     """Convert mesh corners to 3DO vertex/color and UV tables, baking scale."""
     mesh = obj.data
     if mesh is None:
@@ -365,7 +378,7 @@ def _model3do_add_mesh(model: Model3do, obj: bpy.types.Object, scale: mathutils.
     uv_layer      = bm.loops.layers.uv.verify()
     uv_units      = bm.loops.layers.int.get(k3doUvAbsolute)
     used_vertices = set()
-    uv_images = {}
+    uv_sizes = {}
     # Custom normals and explicit sharp edges belong to corners, not vertices.
     # Ordinary imported meshes keep the existing geometric vertex normals.
     split_normals = mesh.has_custom_normals or any(edge.use_edge_sharp for edge in mesh.edges)
@@ -444,20 +457,21 @@ def _model3do_add_mesh(model: Model3do, obj: bpy.types.Object, scale: mathutils.
             textured = min(int(mesh3do.geometryMode), int(face3do.geometryMode)) == 4 and mat is not None
             if uvAbsolute != stored_absolute and mat is not None:
                 try:
-                    if mat not in uv_images:
-                        uv_images[mat] = getMaterialImage(mat)
-                    image = uv_images[mat]
+                    if mat not in uv_sizes:
+                        image = getMaterialImage(mat)
+                        uv_sizes[mat] = imageUVSize(image, logicalUVSize) if image and min(image.size) > 0 else None
+                    uv_size = uv_sizes[mat]
                 except ValueError:
                     bm.free()
                     raise
-                if image is None or min(image.size) <= 0:
+                if uv_size is None:
                     if textured:
                         bm.free()
                         raise ValueError(f"Cannot convert UV units without a texture image for material '{mat.name}'")
                 elif uvAbsolute:
-                    uv = vectorMultiply(uv, mathutils.Vector(image.size))
+                    uv = vectorMultiply(uv, uv_size)
                 else:
-                    uv = vectorDivide(uv, mathutils.Vector(image.size))
+                    uv = vectorDivide(uv, uv_size)
 
             uv = Vector2f(uv.x, -uv.y) # Note: Flipped v
             if not all(math.isfinite(value) for value in uv):
@@ -580,7 +594,7 @@ def _model3do_add_hnode(model: Model3do, mesh_idx: int, obj: bpy.types.Object, p
     model.meshHierarchy.append(node)
     return node
 
-def _model3do_add_obj(model: Model3do, obj: bpy.types.Object, parent: bpy.types.Object = None, scale: mathutils.Vector = mathutils.Vector((1.0,) * 3), uvAbsolute: bool = False, exportVertexColors: bool = False, hierarchyOnly: bool = False, *, bakePivots=False):
+def _model3do_add_obj(model: Model3do, obj: bpy.types.Object, parent: bpy.types.Object = None, scale: mathutils.Vector = mathutils.Vector((1.0,) * 3), uvAbsolute: bool = False, exportVertexColors: bool = False, hierarchyOnly: bool = False, *, bakePivots=False, logicalUVSize=0):
     if _is_aux_obj(obj):
         return
     if obj.type not in ('EMPTY', 'MESH'):
@@ -614,7 +628,8 @@ def _model3do_add_obj(model: Model3do, obj: bpy.types.Object, parent: bpy.types.
     # Bake this object's scale and all ancestor scales into mesh geometry.
     objScale = vectorMultiply(scale, obj.scale)
     mesh_idx = -1 if hierarchyOnly else _model3do_add_mesh(
-        model, obj, objScale, uvAbsolute, exportVertexColors, objGeometryMode(obj), bakePivots=bakePivots
+        model, obj, objScale, uvAbsolute, exportVertexColors, objGeometryMode(obj),
+        bakePivots=bakePivots, logicalUVSize=logicalUVSize
     )
 
     # Local location is not scaled by the object's own scale in Blender; pass
@@ -636,7 +651,8 @@ def _model3do_add_obj(model: Model3do, obj: bpy.types.Object, parent: bpy.types.
     for child in obj.children:
         _model3do_add_obj(
             model, child, parent=obj, scale=objScale, uvAbsolute=uvAbsolute,
-            exportVertexColors=exportVertexColors, hierarchyOnly=hierarchyOnly, bakePivots=bakePivots
+            exportVertexColors=exportVertexColors, hierarchyOnly=hierarchyOnly,
+            bakePivots=bakePivots, logicalUVSize=logicalUVSize
         )
 
 
@@ -725,12 +741,17 @@ def _sync_model_meshes(model: Model3do):
         geoset.meshes = new_meshes
 
 
-def makeModel3doFromObj(name: str, obj: bpy.types.Object, uvAbsolute: bool = False, exportVertexColors: bool = False, sync_mesh_list: bool = True, hierarchyOnly: bool = False, *, bakePivots=False):
+def makeModel3doFromObj(name: str, obj: bpy.types.Object, uvAbsolute: bool = False, exportVertexColors: bool = False, sync_mesh_list: bool = True, hierarchyOnly: bool = False, *, bakePivots=False, logicalUVSize: Optional[int] = None):
     """Collect local geometry and hierarchy; hierarchyOnly also serves KEY export."""
     if obj.type not in ('MESH', 'EMPTY'):
         raise ValueError('3DO/KEY export requires a MESH or EMPTY root object')
     if hierarchyOnly and bakePivots:
         raise ValueError('Pivot baking requires a complete 3DO mesh export')
+    if hierarchyOnly or not uvAbsolute:
+        logicalUVSize = 0
+    elif logicalUVSize is None:
+        logicalUVSize = obj.get(kModel3doLogicalUVSize, 0)
+    validateLogicalUVSize(logicalUVSize)
     model = Model3do(name)
     model.binaryData = getModel3doBinaryData(obj, kModel3doBinaryModel)
     model.geosets.append(Model3doGeoSet())
@@ -740,7 +761,8 @@ def makeModel3doFromObj(name: str, obj: bpy.types.Object, uvAbsolute: bool = Fal
     # 1. A mesh root is a joint. An EMPTY with children is instead the model
     # wrapper: its location becomes INSERT OFFSET, not a hierarchy-node pose.
     if obj.type == 'MESH' or len(jointChildren(obj)) == 0:
-        _model3do_add_obj(model, obj, uvAbsolute=uvAbsolute, exportVertexColors=exportVertexColors, hierarchyOnly=hierarchyOnly, bakePivots=bakePivots)
+        _model3do_add_obj(model, obj, uvAbsolute=uvAbsolute, exportVertexColors=exportVertexColors,
+                          hierarchyOnly=hierarchyOnly, bakePivots=bakePivots, logicalUVSize=logicalUVSize)
     else:
         validateObjTransform(obj)
         rotation = makeRotationMatrix(*objRotationToPYR(obj))
@@ -752,7 +774,8 @@ def makeModel3doFromObj(name: str, obj: bpy.types.Object, uvAbsolute: bool = Fal
         for child in obj.children:
             _model3do_add_obj(
                 model, child, parent=obj, scale=obj.scale, uvAbsolute=uvAbsolute,
-                exportVertexColors=exportVertexColors, hierarchyOnly=hierarchyOnly, bakePivots=bakePivots
+                exportVertexColors=exportVertexColors, hierarchyOnly=hierarchyOnly,
+                bakePivots=bakePivots, logicalUVSize=logicalUVSize
             )
 
     # 2. Normalize node order before assigning optional mesh order. KEY uses this

@@ -26,10 +26,13 @@ from .model3do import (
     Mesh3do
 )
 
-def import3do(file_path: Union[Path, str], mat_dirs: List[Union[Path, str]] = [], cmp_file: str = '', uvAbsolute_2_1: bool = True, importVertexColors: bool = True, importRadiusObj: bool = False, preserveOrder: bool = True, clearScene: bool = True, *, allowErrors: bool = False, warnings: Optional[List[str]] = None, importVertexNormals: bool = False, loadExternalMaterials: bool = True, importPivotHelpers: bool = False) -> bpy.types.Object:
+def import3do(file_path: Union[Path, str], mat_dirs: List[Union[Path, str]] = [], cmp_file: str = '', uvAbsolute_2_1: bool = True, importVertexColors: bool = True, importRadiusObj: bool = False, preserveOrder: bool = True, clearScene: bool = True, *, allowErrors: bool = False, warnings: Optional[List[str]] = None, importVertexNormals: bool = False, loadExternalMaterials: bool = True, importPivotHelpers: bool = False, logicalUVSize: int = 0) -> bpy.types.Object:
     """Import strictly by default; opt-in recovery retains incomplete geometry.
 
     Set loadExternalMaterials=False for geometry-only import without MAT/CMP lookup.
+    For absolute text 2.1 UVs, logicalUVSize caps each image dimension independently
+    (e.g. 256 for HD replacements). Zero uses physical pixels. Keep this setting on
+    the model wrapper for subsequent export. Missing images retain absolute UVs.
     Recovery diagnostics are returned through ``warnings`` and saved as a Blender
     Text datablock referenced by the model root. Missing source data is not
     reconstructed: placeholders and omitted faces are explicitly reported.
@@ -39,6 +42,7 @@ def import3do(file_path: Union[Path, str], mat_dirs: List[Union[Path, str]] = []
 
         # 1. Parse and validate before Clear Scene can discard existing work.
         # Recovery is opt-in and reports omitted/incomplete source data.
+        validateLogicalUVSize(logicalUVSize)
         diagnostics = []
         with BenchmarkMeter('Info: \nLoaded model from file in {:.4f} sec.', enabled=False):
             model, fileVersion = model3doLoader.load3do(file_path, allowErrors=allowErrors, warnings=diagnostics)
@@ -47,6 +51,8 @@ def import3do(file_path: Union[Path, str], mat_dirs: List[Union[Path, str]] = []
 
         usesIndexedMaterials = fileVersion in (model3doLoader.Model3doFileVersion.Version2_1,
                                                model3doLoader.Model3doFileFormat.GrimFandango)
+        if fileVersion != model3doLoader.Model3doFileVersion.Version2_1 or not uvAbsolute_2_1:
+            logicalUVSize = 0
         if not model.meshHierarchy:
             if model.geosets and any(geoset.meshes for geoset in model.geosets):
                 raise ValueError('3DO hierarchy is missing; enable Try Recover Broken File to recover available meshes')
@@ -95,7 +101,7 @@ def import3do(file_path: Union[Path, str], mat_dirs: List[Union[Path, str]] = []
             _create_objects_from_model(
                 model, uvAbsolute=(usesIndexedMaterials and uvAbsolute_2_1), geosetNum=0,
                 vertexColors=importVertexColors, importRadiusObj=importRadiusObj,
-                preserveOrder=preserveOrder, preserveNormals=importVertexNormals
+                preserveOrder=preserveOrder, preserveNormals=importVertexNormals, logicalUVSize=logicalUVSize
             )
 
             baseObj = bpy.data.objects.new(model.name, None)
@@ -103,6 +109,8 @@ def import3do(file_path: Union[Path, str], mat_dirs: List[Union[Path, str]] = []
             bpy.context.scene.collection.objects.link(baseObj)
             baseObj.location = model.insert_offset
             baseObj[kModel3doRadius] = model.radius
+            if logicalUVSize:
+                baseObj[kModel3doLogicalUVSize] = logicalUVSize
             if model.binaryData is not None:
                 baseObj[kModel3doBinaryModel] = json.dumps(model.binaryData)
             if importRadiusObj:
@@ -268,7 +276,7 @@ def _set_model_radius(obj: bpy.types.Object, radius: float):
 def _set_mesh_radius(obj: bpy.types.Object, radius: float):
     _make_radius_obj(kMeshRadius + obj.name, obj, radius)
 
-def _make_mesh(mesh3do: Mesh3do, uvAbsolute: bool, vertexColors: bool, mat_list: List, preserveNormals: bool = False):
+def _make_mesh(mesh3do: Mesh3do, uvAbsolute: bool, vertexColors: bool, mat_list: List, preserveNormals: bool = False, *, logicalUVSize=0):
     """Build Blender geometry, preserving engine face modes, colors and UV units."""
     mesh = bpy.data.meshes.new(mesh3do.name)
 
@@ -302,7 +310,7 @@ def _make_mesh(mesh3do: Mesh3do, uvAbsolute: bool, vertexColors: bool, mat_list:
     uv_layer   = bm.loops.layers.uv.verify()
     uv_units   = bm.loops.layers.int.new(k3doUvAbsolute)
     bmMeshInit3doLayers(bm)
-    uv_images = {}
+    uv_sizes = {}
 
     # 2. Resolve model-wide material references into local Blender material slots
     # and copy each face's rendering metadata before filling corner attributes.
@@ -341,18 +349,18 @@ def _make_mesh(mesh3do: Mesh3do, uvAbsolute: bool, vertexColors: bool, mat_list:
             face.material_index = emptySlot
 
         # Use the same bound/color image as export when converting UV units.
-        img = None
+        uv_size = None
         if uvAbsolute and mat:
-            if mat not in uv_images:
+            if mat not in uv_sizes:
                 try:
                     image = getMaterialImage(mat)
-                    uv_images[mat] = image if image and min(image.size) > 0 else None
+                    uv_sizes[mat] = imageUVSize(image, logicalUVSize) if image and min(image.size) > 0 else None
                 except ValueError as error:
                     # Keep pixel UVs when dimensions are ambiguous, just as for
                     # missing textures. Do not rewrite them using an arbitrary image.
                     print(f"Warning: {error}. Imported UVs remain in pixel units.")
-                    uv_images[mat] = None
-            img = uv_images[mat]
+                    uv_sizes[mat] = None
+            uv_size = uv_sizes[mat]
 
         # 3. Expand per-vertex colors/normals onto Blender corners. Convert pixel
         # UVs to normalized units only when the texture dimensions are available.
@@ -366,13 +374,13 @@ def _make_mesh(mesh3do: Mesh3do, uvAbsolute: bool, vertexColors: bool, mat_list:
             # Set UV coordinates
             luv    = loop[uv_layer]
             uvIdx  = face3do.uvIdxs[idx]
-            loop[uv_units] = int(uvAbsolute and img is None)
+            loop[uv_units] = int(uvAbsolute and uv_size is None)
 
             if 0 <= uvIdx < len(mesh3do.uvs):
                 uv = mesh3do.uvs[uvIdx]
                 if uvAbsolute: # Remove image size from uv
-                    if img is not None:
-                        uv = vectorDivide(mathutils.Vector(uv), mathutils.Vector(img.size))
+                    if uv_size is not None:
+                        uv = vectorDivide(mathutils.Vector(uv), uv_size)
                     elif face3do.materialIdx > -1:
                         print(f"\nWarning: Could not remove image size from UV coord due to missing image! mesh:'{mesh3do.name}' face:{face.index} uvIdx:{uvIdx}")
                 luv.uv = (uv.x, -uv.y) # Note: Flipped v
@@ -426,7 +434,7 @@ def _make_mesh(mesh3do: Mesh3do, uvAbsolute: bool, vertexColors: bool, mat_list:
     return mesh
 
 
-def _create_objects_from_model(model: Model3do, uvAbsolute: bool, geosetNum: int, vertexColors: bool, importRadiusObj:bool, preserveOrder: bool, preserveNormals: bool = False):
+def _create_objects_from_model(model: Model3do, uvAbsolute: bool, geosetNum: int, vertexColors: bool, importRadiusObj:bool, preserveOrder: bool, preserveNormals: bool = False, *, logicalUVSize=0):
     """Create every joint first, then link parents using the resource node IDs."""
     meshes = model.geosets[geosetNum].meshes if model.geosets else []
     grimNormals = preserveNormals or model.binaryData is not None or any(
@@ -444,7 +452,8 @@ def _create_objects_from_model(model: Model3do, uvAbsolute: bool, geosetNum: int
                 raise IndexError(f"Mesh index {meshIdx} out of range ({len(meshes)})!")
 
             mesh3do = meshes[meshIdx]
-            mesh    = _make_mesh(mesh3do, uvAbsolute, vertexColors, model.materials, preserveNormals=grimNormals)
+            mesh    = _make_mesh(mesh3do, uvAbsolute, vertexColors, model.materials,
+                                 preserveNormals=grimNormals, logicalUVSize=logicalUVSize)
             obj     = bpy.data.objects.new(mesh3do.name, mesh)
 
             # Set mesh radius object, draw type, custom property for lighting and texture mode

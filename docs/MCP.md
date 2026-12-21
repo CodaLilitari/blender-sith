@@ -2,7 +2,7 @@
 
 The released 1.3.0 server has 13 tools. This source revision adds `audit_motion` for layered poses and KEY transitions and `inspect_motion_routes` for static COG inspection. The local stdio server can trace COG animation calls, inspect and convert models, check KEY binding, run the [asset audits](#audit-tools), reseat KEYs, run regressions and package the extension. It uses the official Python MCP SDK. Blender jobs run in a fresh process using background Blender or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
 
-The companion offers 18 tools by default. Adding explicit `character_roots` enables [seven character tools](character-tools.md) for local FBX and packed Blender rigs, including expression checks, mesh contact tests, matched stills and MP4 playback. Character inputs have their own allowlist.
+The companion offers 21 tools by default. Adding explicit `character_roots` enables [seven character tools](character-tools.md) for local FBX and packed Blender rigs, including expression checks, mesh contact tests, matched stills and MP4 playback. Character inputs have their own allowlist.
 
 Keep the companion and `addon` setting on the same revision. For the full tool set described here, point `addon` at the matching source tree.
 
@@ -11,6 +11,9 @@ For general scene interaction, use this format-specific companion alongside the 
 | Tool | Behavior |
 | --- | --- |
 | `server_info` | Read configured roots, resource limits and supported operations without launching Blender. |
+| `audit_uv_coverage` | Check UV samples per face on the actual MAT grids and mip levels. See [texture jobs](texture-jobs.md). |
+| `render_material_preview` | Produce matched albedo and hierarchy-node views of explicit native files, optionally at a KEY frame. |
+| `bake_rgb565` | Encode an opaque PNG or project a masked RGBA detail onto an existing opaque RGB565 page. Verify the decoded colours and retained mip data in the job folder. |
 | `audit_motion(model_path, keys, settings, key_dir?, attachments?)` | Measure a layered character pose or crossfade on copies of explicitly selected assets. See the [motion jobs and limits](audits/motion.md). Read `audit.motion.status` and `audit.motion.findings` even when the worker passed. |
 | `inspect_motion_routes(path, member=None)` | Read animation call sites in one COG directly from source. Reports line, enclosing label, argument, and layer for `PlayKey`, `jkPlayPOVKey`, and `PlayMode`. Indexed and runtime arguments retain their expressions. |
 | `inspect_3do(path)` | Parse one allowlisted 3DO and return format version, geoset/mesh/vertex/face/hierarchy counts, and up to 100 material names. The first 32 geosets also report native triangles, quads, n-gons and triangle equivalents. It does not load referenced files. |

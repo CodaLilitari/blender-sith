@@ -49,11 +49,13 @@ AUDIT_STATUSES = {
     "slot_ownership": {"clear", "review", "conflict"},
     "reseat": {"fail", "review", "reseated", "unchanged"},
     "motion": {"measured", "within_limits", "over_limits", "insufficient_coverage"},
+    "uv_coverage": {"clear", "review", "incompatible"},
     "materials": {"clear", "review", "incompatible"},
     "editions": {"clear", "review", "incompatible"},
 }
 AUDIT_TOOLS = ["audit_budget", "audit_segmentation", "audit_articulation", "audit_ground", "lint_keys",
-               "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions", "audit_motion"]
+               "audit_track_slots", "audit_slot_ownership", "reseat_keys", "audit_mats", "audit_editions", "audit_motion",
+               "audit_uv_coverage", "render_material_preview", "bake_rgb565"]
 # Slot ownership: declared body joints, and the longest name a GOB directory entry holds.
 MAX_BODY_ENTRIES = 64
 MAX_MEMBER_NAME = 127
@@ -581,7 +583,7 @@ class Service:
                 "character_roots": [str(p) for p in self.character_roots],
                 "character_job_root": str(self.character_job_root) if self.character_roots else None,
                 "limits": ["Local trusted-user service, not an OS sandbox", "No interactive session or arbitrary Python tool",
-                           "Geometry-only import: no implicit MAT/CMP reads; JK 2.1 UV normalization needs texture dimensions",
+                           "convert_3do_to_blend is geometry-only. Texture jobs require explicit MAT/PNG inputs",
                            "No game-runtime compatibility claim",
                            "Audits are geometric checks of native files; a human or a game test must still accept a model",
                            "Audit jobs share the configured timeout; a full joint-gap sweep of 91 KEYs can take minutes"]}
@@ -765,7 +767,7 @@ class Service:
 
     def audit_job(self, kind, parameters, sections, *, model=None, keys=None, reference=None, characters=(), attachments=(),
                   outputs=None, reference_model=None, puppet=None, model_member=None,
-                  mats=None, mat_files=None, cmp_file=None, model_gob=None, gob_8bit=None, gob_16bit=None):
+                  mats=None, mat_files=None, cmp_file=None, png_file=None, model_gob=None, gob_8bit=None, gob_16bit=None):
         """Snapshot the named inputs, run one fixed audit in the configured runtime, accept a bounded result.
 
         ``model`` and ``reference`` are checked paths, ``keys`` a ``key_folder`` listing and
@@ -779,13 +781,13 @@ class Service:
         the complete report to ``report.json`` and the bounded summary returned here to ``result.json``.
 
         ``outputs`` names the one folder of the job that the audit writes files into (the reseat
-        pass: ``reseated``). The result must list every file there, and ``written_files`` checks
+        pass or texture tools). The result must list every file there, and ``written_files`` checks
         them before they are returned under ``outputs``. A result of any other audit that lists
         outputs is refused.
         """
         listings = ([keys] if keys is not None else []) + ([mats] if mats is not None else []) + [listing for _, _, listing in characters]
         # A packed model's archive is not copied: its member is bounded by MAX_INPUT, and the job is summed below.
-        paths = ([path for path in (None if model_member else model, reference, reference_model, puppet, cmp_file)
+        paths = ([path for path in (None if model_member else model, reference, reference_model, puppet, cmp_file, png_file)
                   if path is not None] + [path for _, path, _ in characters] + list(mat_files or ()))
         paths.extend(path for _, _, path in attachments)
         sizes = [path.stat().st_size for path in paths] + [size for listing in listings for _, _, size in listing["files"]]
@@ -802,7 +804,8 @@ class Service:
                 request_inputs["model"] = str(job / "input.3do")
             for name, path, copy in (("reference_model", reference_model, job / "reference.3do"),
                                      ("puppet", puppet, job / "puppet.pup"),
-                                     ("cmp", cmp_file, job / "palette.cmp")):
+                                     ("cmp", cmp_file, job / "palette.cmp"),
+                                     ("png", png_file, job / "source.png")):
                 if path is not None:
                     inputs[name] = {"source": str(path), "sha256": self.snapshot(path, copy),
                                     "size": copy.stat().st_size}
@@ -1188,6 +1191,74 @@ class Service:
             mats=mat_listing, mat_files=checked_mats, cmp_file=cmp_file, model_gob=model_gob,
         )
 
+    def audit_uv_coverage(self, model_path, mat_dir, logical_size=0, mip_levels=None, swatch_materials=None):
+        levels = [0] if mip_levels is None else mip_levels
+        if not isinstance(levels, list) or not 1 <= len(levels) <= 8:
+            raise ValueError("Choose 1 to 8 mip levels")
+        levels = [whole("mip level", v, 0, 30) for v in levels]
+        if len(set(levels)) != len(levels):
+            raise ValueError("Duplicate mip levels")
+        swatches = [] if swatch_materials is None else swatch_materials
+        if swatches:
+            swatches = file_names("swatch_materials", swatches, extension=".mat", label="MAT")
+        elif not isinstance(swatches, list):
+            raise ValueError("swatch_materials must be a list")
+        params = {"logical_size": whole("logical_size", logical_size, 0, 65536),
+                  "mip_levels": levels, "swatch_materials": swatches}
+        return self.audit_job("uv_coverage", params, {"uv_coverage": AUDIT_STATUSES["uv_coverage"]},
+                              model=self.source(model_path), mats=self.mat_folder(mat_dir))
+
+    @staticmethod
+    def texture_camera(size, yaw, center, span):
+        if center is not None:
+            if not isinstance(center, list) or len(center) != 3:
+                raise ValueError("center must contain X, Y, Z")
+            center = [number("center", c, -1e5, 1e5) for c in center]
+        return {"size": whole("size", size, 32, 2048), "yaw": number("yaw", yaw, -360, 360),
+                "center": center, "span": None if span is None else number("span", span, 1.e-6, 1.e5)}
+
+    def render_material_preview(self, model_path, mat_dir, cmp_path=None, logical_size=0,
+                                size=768, yaw=0., center=None, span=None, mip=0, key_path=None, frame=0.):
+        params = {"logical_size": whole("logical_size", logical_size, 0, 65536),
+                  "camera": self.texture_camera(size, yaw, center, span),
+                  "mip": whole("mip", mip, 0, 30), "frame": number("frame", frame, 0, 1.e6)}
+        if frame and key_path is None:
+            raise ValueError("A nonzero frame requires key_path")
+        return self.audit_job("material_preview", params, {"material_preview": {"rendered"}},
+                              model=self.source(model_path), mats=self.mat_folder(mat_dir),
+                              cmp_file=self.source(cmp_path, ".cmp") if cmp_path is not None else None,
+                              reference=self.source(key_path, ".key") if key_path is not None else None,
+                              outputs="textures")
+
+    def bake_rgb565(self, png_path, max_mips=4, dither_seed=None, projection=None):
+        params = {"max_mips": whole("max_mips", max_mips, 1, 4),
+                  "dither_seed": None if dither_seed is None else whole("dither_seed", dither_seed, 0, 2147483647)}
+        model = mats = palette = None
+        if projection is not None:
+            required = {"model_path", "mat_dir", "material", "anchors", "size", "span", "center"}
+            optional = {"cmp_path", "yaw", "strength", "logical_size"}
+            if (not isinstance(projection, dict) or not required <= projection.keys()
+                    or projection.keys() - required - optional):
+                raise ValueError("Projection requires " + ", ".join(sorted(required)) +
+                                 ". Optional fields include " + ", ".join(sorted(optional)))
+            p = projection
+            if p["center"] is None or p["span"] is None:
+                raise ValueError("Copy center and span from the matching material preview")
+            anchors = p["anchors"]
+            if (not isinstance(anchors, list) or not 2 <= len(anchors) <= 64
+                    or not all(isinstance(row, list) and len(row) == 4 for row in anchors)):
+                raise ValueError("Give 2 to 64 landmarks [model_x, model_y, image_x, image_y]")
+            params.update(material=file_names("material", [p["material"]], extension=".mat", label="MAT")[0],
+                          anchors=[[number("coordinate", c, 0., 4096.) for c in row] for row in anchors],
+                          logical_size=whole("logical_size", p.get("logical_size", 0), 0, 65536),
+                          strength=number("strength", p.get("strength", 1.), 0.0001, 1.),
+                          camera=self.texture_camera(p["size"], p.get("yaw", 0.), p["center"], p["span"]))
+            model, mats = self.source(p["model_path"]), self.mat_folder(p["mat_dir"])
+            if p.get("cmp_path") is not None:
+                palette = self.source(p["cmp_path"], ".cmp")
+        return self.audit_job("rgb565", params, {"rgb565": {"baked"}}, png_file=self.source(png_path, ".png"),
+                              model=model, mats=mats, cmp_file=palette, outputs="textures")
+
     def audit_editions(self, gob_8bit_path, gob_16bit_path, cmp_path=None):
         """Audit paired 8-bit and 16-bit GOB editions (up to 1 GiB each) for parity and retail MAT rules."""
         gob8 = self.gob_archive(gob_8bit_path)
@@ -1328,6 +1399,36 @@ def create_server(service):
     def audit_editions(gob_8bit_path: str, gob_16bit_path: str, cmp_path: str | None = None) -> dict[str, Any]:
         """Audit paired 8-bit and 16-bit GOB editions (up to 1 GiB each): verifies identical entry sets, byte-identical non-MAT files (JKL, 3DO, KEY, PUP, DAT, CMP, etc.), 8-bit MATs in the 8-bit GOB, 16-bit opaque MATs in the 16-bit GOB, shared byte-identical 8-bit color-keyed MATs, and retail <=4-mip / <=256x256 / neutral-grey rules. Read audit.editions.status (clear, review, incompatible) and findings."""
         return invoke(service.audit_editions, gob_8bit_path, gob_16bit_path, cmp_path)
+
+    @server.tool()
+    def audit_uv_coverage(model_path: str, mat_dir: str, logical_size: int = 0,
+                          mip_levels: list[int] | None = None,
+                          swatch_materials: list[str] | None = None) -> dict[str, Any]:
+        """Check native 3DO texel-centre coverage on explicit MATs. 2.1 defaults to physical units,
+        use logical_size=256 for capped HD pages. Levels are zero-based. Declare intentional
+        point swatches by MAT basename. Read audit.uv_coverage.status and report.json for face IDs."""
+        return invoke(service.audit_uv_coverage, model_path, mat_dir, logical_size, mip_levels, swatch_materials)
+
+    @server.tool()
+    def render_material_preview(model_path: str, mat_dir: str, cmp_path: str | None = None,
+                                logical_size: int = 0, size: int = 768, yaw: float = 0.,
+                                center: list[float] | None = None, span: float | None = None,
+                                mip: int = 0, key_path: str | None = None, frame: float = 0.) -> dict[str, Any]:
+        """Render albedo and joint-ID PNGs from a native 3DO and an explicit MAT folder. Supply CMP
+        for indexed pages. Front +Y, yaw in degrees, center XYZ and square span in model units.
+        Reuse the reported camera for matched views. Optional KEY frame. Diagnostic, no game lighting."""
+        return invoke(service.render_material_preview, model_path, mat_dir, cmp_path, logical_size,
+                      size, yaw, center, span, mip, key_path, frame)
+
+    @server.tool()
+    def bake_rgb565(png_path: str, max_mips: int = 4, dither_seed: int | None = None,
+                    projection: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Bake an opaque PNG to a new RGB565 MAT, optionally with seeded dithering. For portrait
+        projection use a masked RGBA PNG and projection={model_path, mat_dir, material, size, center,
+        span, anchors: [[preview_x,preview_y,image_x,image_y], ...], optional yaw, logical_size,
+        cmp_path, strength}. Reuse a rest preview's camera. Pixel origin top left. Hidden, shared and
+        unmasked texels retain base colour before quantization. Verify the output in the target engine."""
+        return invoke(service.bake_rgb565, png_path, max_mips, dither_seed, projection)
 
     if service.character_roots:
         characters.register(server, service, invoke)
