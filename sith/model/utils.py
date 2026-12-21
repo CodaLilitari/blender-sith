@@ -31,6 +31,7 @@ from .model3do import (
     FaceType,
     GeometryMode,
     LightMode,
+    Mesh3doNodeType,
     TextureMode
 )
 
@@ -56,6 +57,9 @@ kModel3doRadiusKind   = "_sith_radius_kind"
 kModel3doPivotHelper  = "_sith_pivot_helper"
 kPivotHelperPrefix    = "PIVOT_"
 kModel3doImportReport = "_sith_import_report"
+kModel3doLogicalUVSize = "_sith_logical_uv_size_21"
+kModel3doDetachedSlot = "_sith_detached_dummy_slot_21"
+kModel3doDetachedMeshes = "_sith_detached_mesh_order_21"
 kModel3doShadow       = "sith_model3do_shadow"
 kModel3doBinaryModel  = "_sith_modl_model"
 kModel3doBinaryMesh   = "_sith_modl_mesh"
@@ -63,6 +67,42 @@ kModel3doBinaryNode   = "_sith_modl_node"
 k3doBinaryVertex     = "3do_binary_vertex"
 k3doBinaryFace       = "3do_binary_face"
 k3doBinaryNormal     = "3do_binary_normal"
+
+
+def detachedDummy(nodes):
+    """Recognize one unused JK player slot outside the tree rooted at 0.
+
+    Parent/child links address the current list. Sequence numbers address the
+    intended exported slots, which can differ from Blender traversal order.
+    """
+    roots = [i for i, node in enumerate(nodes) if node.parentIdx == -1]
+    if len(roots) != 2 or sorted(n.idx for n in nodes) != list(range(len(nodes))):
+        return None
+    root, slot = sorted(roots, key=lambda i: nodes[i].idx)
+    branch, dummy = nodes[root], nodes[slot]
+    if (branch.idx != 0 or branch.numChildren < 1 or branch.siblingIdx != -1
+            or dummy.name != '$$$dummy' or dummy.type != Mesh3doNodeType.Hip
+            or int(dummy.flags) != 0 or dummy.meshIdx != -1 or dummy.numChildren != 0
+            or dummy.firstChildIdx != -1 or dummy.siblingIdx != -1):
+        return None
+    if any(slot in (n.parentIdx, n.firstChildIdx, n.siblingIdx) for n in nodes):
+        return None
+    return dummy
+
+
+def validateLogicalUVSize(size: int) -> int:
+    """Validate an optional scalar 2.1 UV cap before creating Blender data."""
+    if type(size) is not int or not 0 <= size <= 0x7fffffff:
+        raise ValueError("logicalUVSize must be a non-negative 32-bit signed integer (0 uses the image dimensions)")
+    return size
+
+
+def imageUVSize(image, logicalUVSize: int) -> mathutils.Vector:
+    """Keep small pages at their native scale, even when sharing a model with HD pages."""
+    width, height = image.size
+    if logicalUVSize:
+        width, height = min(width, logicalUVSize), min(height, logicalUVSize)
+    return mathutils.Vector((width, height))
 
 
 def getModel3doBinaryData(owner, key):

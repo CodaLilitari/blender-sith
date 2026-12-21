@@ -29,6 +29,7 @@ A quick guide to importing, editing and exporting game models, animations and te
 | **Adjust 3D View** | On | Fit the imported model into the viewport. |
 | **Clear Scene** | On | Remove content from all scenes before importing the model. |
 | **v2.1 Absolute UV** | On | Convert pixel-sized UVs for JKDF2, MOTS, DroidWorks and Grim Fandango. |
+| **v2.1 UV Size Limit** | 0 | For absolute text 2.1 UVs, 0 uses physical image dimensions. Set 256 for HD replacements authored in 256 units. A 2048 × 128 page then uses 256 × 128 UV units. Missing images retain their raw coordinates. The imported model remembers the setting. |
 | **Import Vertex Colors** | Off | Keep the model's vertex lighting in an editable color layer. |
 | **Import Vertex Normals (Text)** | Off | Preserve authored vertex normals when importing legacy text models. |
 | **Import Radius Objects** | Off | Show editable wireframe spheres for model and mesh bounds. |
@@ -69,6 +70,7 @@ Recovery may leave missing geometry or joints.
 | Option | Default | When enabled |
 | --- | --- | --- |
 | **v2.1 Absolute UV** | On | Write pixel-sized UVs; shown only for 2.1 and Grim Fandango. |
+| **v2.1 UV Size Limit** | -1 | For absolute text 2.1 UVs, -1 reuses the imported model's setting or defaults to physical pixels. Use 0 to force physical dimensions. A positive value caps each image axis separately. The 3DO does not store this limit, so choose it again when reimporting an HD model. |
 | **Export Vertex Colors** | Off | Include the active vertex-color layer. |
 | **Sync Mesh List with Node Hierarchy** | On | Order exported meshes to follow the joint hierarchy. |
 | **Bake Pivots** | Off | Write zero pivots, retaining the surface in exported vertices. Use this to discard obsolete native offsets or recover the earlier zero-pivot workflow. The Blender scene is unchanged. |
@@ -79,6 +81,13 @@ Recovery may leave missing geometry or joints.
 | **Export Textures to MAT** | Off | Export the model's image textures; reveals the options below. |
 
 Disable **Sync Mesh List with Node Hierarchy** to keep Blender traversal order instead.
+
+Some JK 2.1 player models reserve one isolated, meshless `$$$dummy` hip slot
+beside the main tree. Import the original 3DO with recovery off to retain that
+slot and its attachment frame. Keep the joint numbering and the empty slot
+intact. For these imports, disabling mesh sync restores the original mesh IDs
+when every mesh has its own joint. Leave sync on to number meshes in joint
+order. A new second root, a detached mesh or a subtree still blocks export.
 
 Every 2.1 export is checked against the retail JKDF2/MOTS limits: 512 vertices,
 768 texture vertices and 512 faces per mesh, 24 corners per face, 4 geosets and
@@ -114,6 +123,8 @@ export/
 | **Generate Mipmaps** | On by default. Store up to four levels including the base, stopping when either dimension reaches one pixel. Hidden for Grim, which uses the base image only. |
 | **Max Mip Levels** | Maximum mip levels including the base (1 to 4; default `4` for JK/MotS retail safety, `1` for sky textures so distant skies never drop to a tiny mip). |
 | **Neutral RGB565 Greys** | On by default. Snap neutral grey RGB 565 green values to decode closest to 5-bit red and blue, preventing pink-tinted greys in RGB 565 and 16-bit editions. |
+| **Dither RGB565** | Off by default. Reduce banding in gradients such as skin and cloth. In dual editions this affects only the 16-bit folder. The material's optional `sith_dither_mask_<cel>` image controls where it applies. |
+| **RGB565 Dither Seed** | Defaults to `610`. Use the same seed across exports for repeatable results. Zero is a valid seed. |
 | **Overwrite Existing MAT Files** | When enabled, replace existing MATs in the output folders. Off by default. |
 | **8-bit and 16-bit Editions** | When enabled, write every MAT twice with the same name: Indexed with the **ColorMap File** into the 8-bit folder and RGB 565 into the 16-bit folder. RGB 565 has no transparency: texels that are see-through in the 8-bit edition are opaque in the 16-bit edition, so a cut-out texture such as hair cards renders solid there. **Translucent** faces still blend in both. Replaces **MAT Directory** and **Encoding**. Off by default; hidden for Grim. |
 | **8-bit MAT Directory** | Folder for the Indexed edition; default `mat8` beside the 3DO. Shown with editions. |
@@ -138,8 +149,8 @@ export/
     checker.mat    (RGB 565 without transparency, for 3D acceleration)
 ```
 
-Dithering keeps colors the palette matches closely as one solid color. To dither
-only part of a texture, such as the skin, add an Image custom property named
+Indexed dithering keeps colors the palette matches closely as one solid color.
+To limit either dithering method to part of a texture, such as the skin, add an Image custom property named
 `sith_dither_mask_0` to the material (`_1`, `_2` for later cels). Texels whose
 mask is white (red channel 0.5 or more) may dither; the rest use the nearest color.
 The mask must have the same size as the texture. See the
@@ -316,7 +327,16 @@ Or use the **Material Specials** dropdown beside the slots to export the active 
 | **Generate Mipmaps** | On by default. Store up to four levels including the base, stopping when either dimension reaches one pixel. Hidden for Grim, which stores only the base image. |
 | **Max Mip Levels** | Maximum mip levels including the base (1 to 4; default `4` for JK/MotS retail safety, `1` for sky textures). |
 | **Neutral RGB565 Greys** | On by default. Snap neutral grey RGB 565 green values to decode closest to 5-bit red and blue, preventing pink-tinted greys. |
+| **Dither RGB565** | Off by default. Apply a small shared rounding offset to all three channels per pixel. A material's optional `sith_dither_mask_<cel>` limits coverage. |
+| **RGB565 Dither Seed** | Defaults to `610`. Each mip uses the seed plus its zero-based level. Identically sized cels share the pattern, which keeps static details stable in animation. |
 | **Overwrite Existing MAT** | When enabled, allow replacing the existing MAT, with save-dialog confirmation. Off by default. |
+
+For scripted RGB565 exports, pass `rgb565DitherSeed=610` to `encodeMat` or
+`exportMat`, or `textureRgb565DitherSeed=610` to `export3do`. Use any integer
+from 0 through 2147483647. Omit the seed or pass `None` to keep the default
+nearest rounding. Each mip filters the unquantized colors before dithering.
+Keep `maxMips` (or `textureMaxMips`) at 1 to 4 for JK and MotS. Check
+texture format support in the intended renderer.
 
 #### Encodings
 
@@ -420,6 +440,7 @@ same options, and counts it against the retail JKDF2/MOTS limits: 512 vertices,
 | --- | --- | --- |
 | **Target** | JKDF2 | JKDF2 or MOTS. Both games load models with the same limits. |
 | **v2.1 Absolute UV** | On | As in the export dialog: count the pixel-space UVs a 2.1 export writes. |
+| **v2.1 UV Size Limit** | -1 | Match the export setting. Use -1 for the model's saved setting, 0 for physical pixels or a positive limit such as 256 for HD replacements. |
 | **Export Vertex Colors** | Off | As in the export dialog: corners with different colors stay separate vertices. |
 | **Sync Mesh List with Node Hierarchy** | On | As in the export dialog: number meshes in node order, so mesh numbers match the export. |
 | **Bake Pivots** | Off | As in the export dialog: count the model with zero pivots. |

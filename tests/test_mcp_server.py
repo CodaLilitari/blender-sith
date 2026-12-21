@@ -224,6 +224,43 @@ class ServiceTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_mat_folder_budget_is_configured_separately(self):
+        mib = 1 << 20
+        self.assertEqual(self.service.info()["mat_folder_limits"]["bytes"], 64 * mib)
+        for invalid in (0, True, 129, 1.5, "128", None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "mat_folder_mib"):
+                server.Service({**self.config, "mat_folder_mib": invalid})
+        large = server.Service({**self.config, "mat_folder_mib": 128})
+        info = large.info()
+        self.assertEqual(info["mat_folder_limits"]["bytes"], 128 * mib)
+        for key in ("input_limit_bytes", "key_folder_limits", "job_input_limit_bytes"):
+            self.assertEqual(info[key], self.service.info()[key])
+        # Inspect sizes only. Do not allocate or stage a large texture in this test.
+        with (self.read / "base.mat").open("wb") as f:
+            f.truncate(64 * mib)
+        (self.read / "detail.mat").write_bytes(b"x")
+        with self.assertRaisesRegex(ValueError, "64 MiB folder"):
+            self.service.mat_folder(str(self.read))
+        self.assertEqual(len(large.mat_folder(str(self.read))["files"]), 2)
+        with (self.read / "base.mat").open("ab") as f:
+            f.write(b"x")
+        with self.assertRaisesRegex(ValueError, "per-file"):
+            large.mat_folder(str(self.read))
+
+    def test_material_snapshots_enforce_actual_size(self):
+        service = server.Service({**self.config, "mat_folder_mib": 1})
+        mat = self.read / "base.mat"
+        mat.write_bytes(b"x" * (1 << 20))
+        listing = service.mat_folder(str(self.read))
+        manifest, _ = service.snapshot_keys(listing, self.root / "fits", materials=True)
+        self.assertEqual(manifest["bytes"], 1 << 20)
+        with mat.open("ab") as f:
+            f.write(b"x")
+        with self.assertRaisesRegex(ValueError, "MAT folder grew beyond the 1 MiB"):
+            service.snapshot_keys(listing, self.root / "grown", materials=True)
+        with self.assertRaisesRegex(ValueError, "1 MiB folder"):
+            service.mat_folder(str(self.read))
+
     def test_native_surface_budget_counts_polygons_before_conversion(self):
         from types import SimpleNamespace
         worker = server.load_helper("sith_worker", ROOT / "mcp_server" / "worker.py")
@@ -235,7 +272,7 @@ class ServiceTests(unittest.TestCase):
     def test_info_does_not_launch_runtime(self):
         info = self.service.info()
         self.assertEqual(info["transport"], "stdio")
-        self.assertEqual(len(info["tools"]), 20)
+        self.assertEqual(len(info["tools"]), 23)
         self.assertIn("inspect_motion_routes", info["tools"])
         self.assertTrue(set(server.AUDIT_TOOLS) <= set(info["tools"]))
         self.assertIn("No game-runtime compatibility claim", info["limits"])
@@ -1260,6 +1297,38 @@ class AuditJobTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "loop_seam"):
             self.service.lint_keys(str(self.keys), pops=False, loop_seam=True)
 
+    def test_texture_inputs_and_explicit_snapshots(self):
+        import numpy as np
+        from sith.material.matWriter import MatCel, encodeMat
+        model = self.read / "test.3do"
+        text = two_boxes().replace("MATERIALS 0", "MATERIALS 1\n0: cloth.mat")
+        model.write_text(text.replace(": -1 0 4 3 3 0 ", ": 0 0 4 3 3 0 "))
+        material = self.read / "cloth.mat"
+        material.write_bytes(encodeMat([MatCel(8, 8, np.ones((8, 8, 4)))], "RGB565"))
+        source, folder = str(model), str(self.read)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.service.render_material_preview(source, str(self.root))
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            self.service.audit_uv_coverage(source, folder, mip_levels=[2, 2])
+        with self.assertRaisesRegex(ValueError, "dither_seed"):
+            self.service.bake_rgb565("ignored", dither_seed=False)
+        with self.assertRaisesRegex(ValueError, "Projection"):
+            self.service.bake_rgb565("ignored", projection={"unexpected": True})
+        audit, report = self.assertPassed(self.service.audit_uv_coverage(source, folder))
+        self.assertEqual(audit["uv_coverage"]["status"], "review")
+        self.assertEqual(report["uv_coverage"]["counts"]["point"], 12)
+        audit, _ = self.assertPassed(self.service.audit_uv_coverage(
+            source, folder, swatch_materials=["CLOTH.mat"]))
+        self.assertEqual(audit["uv_coverage"]["status"], "clear")
+        result = self.service.render_material_preview(source, folder, size=64, mip=2,
+                                                      key_path=str(self.keys / "still.key"))
+        audit, report = self.assertPassed(result)
+        self.assertTrue(audit["material_preview"]["posed"])
+        self.assertEqual(report["material_preview"]["actual_levels"], {"cloth.mat": 2})
+        self.assertEqual({item["name"] for item in result["outputs"]}, {"albedo.png", "joints.png"})
+        for item in result["outputs"]:
+            self.assertEqual(item["sha256"], sha256(item["path"]))
+
     def test_audit_mats_and_audit_editions_through_mcp_service(self):
         import numpy as np
         from unittest.mock import patch
@@ -1384,7 +1453,8 @@ class AuditWorkerTests(unittest.TestCase):
         self.assertFalse(imported & {"bpy", "bmesh", "mathutils", "bpy_extras"}, imported)
         self.assertEqual(set(self.worker.AUDITS), {"budget", "segmentation", "articulation", "ground", "lint",
                                                    "track_slots", "slot_ownership", "reseat", "materials", "editions", "motion",
-                                                   "hierarchy_links", "seam_closures"})
+                                                   "hierarchy_links", "seam_closures",
+                                                   "uv_coverage", "material_preview", "rgb565"})
 
     def test_to_end_is_passed_only_when_asked_and_refused_by_an_older_addon(self):
         def current(key, step, toEnd=False):

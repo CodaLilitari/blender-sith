@@ -71,6 +71,7 @@ from .model.utils import (
     bmMeshInit3doLayers,
     kModel3doGeometryMode,
     kModel3doImportReport,
+    kModel3doLogicalUVSize,
     kModel3doShadow,
     kNameOrderPrefix,
     getNativePivot,
@@ -272,6 +273,14 @@ class ExportMat(bpy.types.Operator, ExportHelper):
         name='Neutral RGB565 Greys', default=True,
         description='Keep neutral greys unbiased in RGB 565 by choosing the 6-bit green value decoding closest to 5-bit red and blue',
     )
+    rgb565_dither: bpy.props.BoolProperty(
+        name='Dither RGB565', default=False,
+        description='Reduce color banding using seeded noise at each mip level. A material image in sith_dither_mask_0 limits coverage for the first cel',
+    )
+    rgb565_dither_seed: bpy.props.IntProperty(
+        name='RGB565 Dither Seed', default=610, min=0, max=2147483647,
+        description='Repeat the same RGB565 pattern across exports and animation cels at the same resolution',
+    )
     overwrite_existing: bpy.props.BoolProperty(
         name='Overwrite Existing MAT', default=False, update=_on_mat_overwrite_update,
         description='Allow replacement of an existing MAT, with file-browser confirmation. Disabled by default',
@@ -299,6 +308,9 @@ class ExportMat(bpy.types.Operator, ExportHelper):
             layout.prop(self, 'avoid_fullbright')
         if self.encoding == 'RGB565' and self.target != 'GRIM':
             layout.prop(self, 'neutral_greys')
+            layout.prop(self, 'rgb565_dither')
+            if getattr(self, 'rgb565_dither', False):
+                layout.prop(self, 'rgb565_dither_seed')
         if self.target != 'GRIM':
             layout.prop(self, 'generate_mipmaps')
             if self.generate_mipmaps:
@@ -338,7 +350,9 @@ class ExportMat(bpy.types.Operator, ExportHelper):
                                 dither=getattr(self, 'dither', False) and self.encoding == 'INDEXED',
                                 avoidFullbright=getattr(self, 'avoid_fullbright', False) and self.encoding == 'INDEXED',
                                 maxMips=getattr(self, 'max_mips', 4),
-                                neutralGreys=getattr(self, 'neutral_greys', True))
+                                neutralGreys=getattr(self, 'neutral_greys', True),
+                                rgb565DitherSeed=(self.rgb565_dither_seed if self.encoding == 'RGB565'
+                                                  and getattr(self, 'rgb565_dither', False) else None))
         except (ImportError, OSError, ReferenceError, RuntimeError, ValueError) as error:
             self.report({'ERROR'}, f'Cannot export MAT: {error}')
             return {'CANCELLED'}
@@ -416,6 +430,11 @@ class ImportModel3do(bpy.types.Operator, ImportHelper):
         default     = True,
     )
 
+    logical_uv_size: bpy.props.IntProperty(
+        name='v2.1 UV Size Limit', default=0, min=0, options={'SKIP_SAVE'},
+        description='Text 2.1 only. 0 uses image dimensions. Use 256 if HD replacements retain a 256-unit UV span. Caps width and height separately and saves the limit on the imported model',
+    )
+
     vertex_colors: bpy.props.BoolProperty(
         name        = 'Import Vertex Colors',
         description = 'Import mesh vertex colors from 3DO',
@@ -467,6 +486,8 @@ class ImportModel3do(bpy.types.Operator, ImportHelper):
         layout.prop(self, 'set_3d_view')
         layout.prop(self, 'clear_scene')
         layout.prop(self, 'uv_absolute_3do_2_1')
+        if getattr(self, 'uv_absolute_3do_2_1', True):
+            layout.prop(self, 'logical_uv_size')
         layout.prop(self, 'vertex_colors')
         layout.prop(self, 'vertex_normals')
         layout.prop(self, 'import_radius_objects')
@@ -494,7 +515,11 @@ class ImportModel3do(bpy.types.Operator, ImportHelper):
 
         warnings = []
         try:
-            obj = import3do(self.filepath, [self.mat_dir], self.cmp_file, self.uv_absolute_3do_2_1, self.vertex_colors, self.import_radius_objects, self.preserve_order, self.clear_scene, allowErrors=self.allow_errors, warnings=warnings, importVertexNormals=getattr(self, 'vertex_normals', False), importPivotHelpers=getattr(self, 'import_pivot_helpers', False))
+            obj = import3do(self.filepath, [self.mat_dir], self.cmp_file, self.uv_absolute_3do_2_1, self.vertex_colors,
+                            self.import_radius_objects, self.preserve_order, self.clear_scene, allowErrors=self.allow_errors,
+                            warnings=warnings, importVertexNormals=getattr(self, 'vertex_normals', False),
+                            importPivotHelpers=getattr(self, 'import_pivot_helpers', False),
+                            logicalUVSize=getattr(self, 'logical_uv_size', 0))
         except (AssertionError, TypeError, ValueError, OSError, IndexError, RuntimeError) as error:
             self.report({'ERROR'}, f'Cannot import 3DO: {error}')
             return {'CANCELLED'}
@@ -607,6 +632,12 @@ def _on_export_format_update(self, context):
         self.texture_encoding = 'INDEXED'
 
 
+def _export_uv_limit(operator):
+    """Map the dialog's inherit sentinel to the optional exporter argument."""
+    limit = getattr(operator, 'logical_uv_size', -1)
+    return None if limit == -1 else limit
+
+
 class ExportModel3do(bpy.types.Operator, ExportHelper):
     """Export object(s) to Sith game engine 3DO file format (.3do)"""
     bl_idname    = 'export_scene.sith_3do'
@@ -637,6 +668,11 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
         default     = True,
     )
 
+    logical_uv_size: bpy.props.IntProperty(
+        name='v2.1 UV Size Limit', default=-1, min=-1, options={'SKIP_SAVE'},
+        description='-1 reuses the imported model setting, 0 uses image dimensions. Use 256 for HD pages with a 256-unit UV span. Caps width and height separately',
+    )
+
     export_vert_colors: bpy.props.BoolProperty(
         name        = 'Export Vertex Colors',
         description = 'Export vertex colors to 3DO file',
@@ -645,7 +681,7 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
 
     sync_mesh_list: bpy.props.BoolProperty(
         name        = 'Sync Mesh List with Node Hierarchy',
-        description = 'Number meshes in hierarchy-node order and update every node mesh reference.\n\nEmpty joints use no mesh slot, so mesh IDs do not always equal node IDs. When disabled, keep Blender traversal mesh order; hierarchy node IDs and KEY animation bindings remain independent.',
+        description = 'Number meshes in hierarchy-node order and update every node mesh reference.\n\nEmpty joints use no mesh slot. Disable to keep Blender traversal order, or original mesh IDs on imported JK player models with a detached dummy slot. KEY animation bindings remain independent.',
         default     = True,
     )
 
@@ -706,6 +742,14 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
         name='Neutral RGB565 Greys', default=True,
         description='Keep neutral greys unbiased in RGB 565 output and 16-bit editions',
     )
+    texture_rgb565_dither: bpy.props.BoolProperty(
+        name='Dither RGB565', default=False,
+        description='Reduce color banding using seeded noise at each mip level in RGB565 output and 16-bit editions',
+    )
+    texture_rgb565_dither_seed: bpy.props.IntProperty(
+        name='RGB565 Dither Seed', default=610, min=0, max=2147483647,
+        description='Repeat the same RGB565 pattern across exports and animation cels at the same resolution',
+    )
     overwrite_textures: bpy.props.BoolProperty(
         name='Overwrite Existing MAT Files', default=False,
         description='Replace existing MAT files in the export folder. Disabled by default: existing MATs are kept and reported',
@@ -739,6 +783,11 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
         grim = self.version == Model3doFileFormat.GrimFandango.name
         if self.version in (Model3doFileVersion.Version2_1.name, Model3doFileFormat.GrimFandango.name):
             layout.prop(self, 'absolute_uv')
+            if not grim and getattr(self, 'absolute_uv', True):
+                layout.prop(self, 'logical_uv_size')
+                if _export_uv_limit(self) is None and getattr(self, 'obj', None) is not None:
+                    limit = self.obj.get(kModel3doLogicalUVSize, 0)
+                    layout.label(text=f"Model UV limit: {limit}" if limit else "Model UVs use actual image sizes")
         layout.prop(self, 'export_vert_colors')
         layout.prop(self, 'sync_mesh_list')
         layout.prop(self, 'bake_pivots')
@@ -766,6 +815,9 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
                 textures.prop(self, 'texture_avoid_fullbright')
             if not grim and (editions or self.texture_encoding == 'RGB565'):
                 textures.prop(self, 'texture_neutral_greys')
+                textures.prop(self, 'texture_rgb565_dither')
+                if getattr(self, 'texture_rgb565_dither', False):
+                    textures.prop(self, 'texture_rgb565_dither_seed')
             if not grim:
                 textures.prop(self, 'texture_mipmaps')
                 if self.texture_mipmaps:
@@ -802,10 +854,12 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
             # Scripted stand-ins may predate these options and use their defaults.
             editions = getattr(self, 'texture_editions', False) and version != Model3doFileFormat.GrimFandango
             indexed = editions or self.texture_encoding == 'INDEXED'
+            rgb565 = editions or self.texture_encoding == 'RGB565'
             dither = getattr(self, 'texture_dither', False) and indexed
             avoidFullbright = getattr(self, 'texture_avoid_fullbright', False) and indexed
             warnings = []
             export3do(self.obj, self.filepath, version, self.absolute_uv, self.export_vert_colors, self.sync_mesh_list,
+                      logicalUVSize=_export_uv_limit(self),
                       bakePivots=self.bake_pivots,
                       warnings=warnings, exportTextures=self.export_textures, textureEncoding=self.texture_encoding,
                       texturePalette=self.texture_cmp_file, overwriteTextures=self.overwrite_textures,
@@ -818,6 +872,8 @@ class ExportModel3do(bpy.types.Operator, ExportHelper):
                       textureAvoidFullbright=avoidFullbright,
                       textureMaxMips=getattr(self, 'texture_max_mips', 4),
                       textureNeutralGreys=getattr(self, 'texture_neutral_greys', True),
+                      textureRgb565DitherSeed=(self.texture_rgb565_dither_seed if rgb565
+                                               and getattr(self, 'texture_rgb565_dither', False) else None),
                       classicScalar21=getattr(self, 'classic_scalar_21', False) and version != Model3doFileFormat.GrimFandango,
                       sortWalkableFacesFirst=getattr(self, 'sort_walkable_faces_first', False))
         except (AssertionError, ImportError, ValueError, OSError, RuntimeError) as e:
@@ -1218,6 +1274,10 @@ class CheckRetailLimits(bpy.types.Operator):
         description = 'As in the 3DO export dialog: count the pixel-space UVs a 2.1 export writes',
         default     = True,
     )
+    logical_uv_size: bpy.props.IntProperty(
+        name='v2.1 UV Size Limit', default=-1, min=-1, options={'SKIP_SAVE'},
+        description='As in the export dialog, -1 inherits the model limit, 0 uses physical dimensions, positive values cap each axis',
+    )
     export_vert_colors: bpy.props.BoolProperty(
         name        = 'Export Vertex Colors',
         description = 'As in the 3DO export dialog. Corners with different colors stay separate vertices, so this can add vertices',
@@ -1249,8 +1309,9 @@ class CheckRetailLimits(bpy.types.Operator):
         return context.window_manager.invoke_props_dialog(self)
 
     def draw(self, context):
-        for name in ('target', 'absolute_uv', 'export_vert_colors', 'sync_mesh_list', 'bake_pivots', 'detail_levels'):
-            self.layout.prop(self, name)
+        for name in ('target', 'absolute_uv', 'logical_uv_size', 'export_vert_colors', 'sync_mesh_list', 'bake_pivots', 'detail_levels'):
+            if name != 'logical_uv_size' or getattr(self, 'absolute_uv', True):
+                self.layout.prop(self, name)
 
     def execute(self, context):
         root = _get_export_obj(context, self.report, 'mesh')
@@ -1261,7 +1322,11 @@ class CheckRetailLimits(bpy.types.Operator):
         from .audit.budget import auditBudget, budgetWarnings
         try:
             # The same steps as export3do before it writes: build, then copy geoset 0.
+            limit = _export_uv_limit(self) if self.absolute_uv else 0
+            if limit is None:
+                limit = root.get(kModel3doLogicalUVSize, 0)
             model = makeModel3doFromObj(root.name, root, uvAbsolute=self.absolute_uv,
+                                        logicalUVSize=limit,
                                         exportVertexColors=self.export_vert_colors,
                                         sync_mesh_list=self.sync_mesh_list, bakePivots=self.bake_pivots)
             if not model.meshHierarchy:
@@ -1281,7 +1346,9 @@ class CheckRetailLimits(bpy.types.Operator):
                  f"materials: {report['materials']}",
                  f"Largest mesh: {largest['vertices']} vertices, {largest['texture_vertices']} texture vertices, "
                  f"{largest['faces']} faces",
-                 f"Options: v2.1 Absolute UV {self.absolute_uv}, Export Vertex Colors {self.export_vert_colors}, "
+                 f"Options: v2.1 Absolute UV {self.absolute_uv}, "
+                 f"v2.1 UV Size Limit {limit}, "
+                 f"Export Vertex Colors {self.export_vert_colors}, "
                  f"Sync Mesh List {self.sync_mesh_list}, Bake Pivots {self.bake_pivots}, "
                  f"Detail Levels {self.detail_levels}", ''] + (warnings or ['No findings.'])
         text = _audit_text(f'{root.name} - Retail Limits', _audit_document('Retail limits', lines, report))
