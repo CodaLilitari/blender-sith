@@ -198,7 +198,7 @@ with the model.
 
 | Check | Call |
 | --- | --- |
-| Child, sibling and child-count columns agree with the parent column; one root; every node reached | `auditHierarchyLinks(model)`, or `python -m sith.audit.hierarchylinks model.3do` |
+| Child, sibling and child-count columns agree with the parent column; one root; every node reached | `auditHierarchyLinks(model)`, `python -m sith.audit.hierarchylinks model.3do`, or the MCP tool `audit_hierarchy_links` |
 | Each part within the retail limits | `auditBudget(part)` |
 | Each part's KEYs consistent with it | `lintKeyHeader(key, part)` |
 | Every node where the whole model puts it | `poseModel` on the parts and the source; compare `frames` |

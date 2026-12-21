@@ -213,6 +213,8 @@ large GOBs in place. Configuring character roots adds [seven character tools](ch
 | `audit_mats` | Retail MAT safety & craft checks on loose MATs, a folder, or a loose/packed 3DO's referenced MATs (`<=4` mips, `<=256x256`, sky 1-mip, opaque index-0, fullbright, RGB565 pink greys, muted-stone mip saturation, CMP light-table hue collapse). |
 | `audit_editions` | Paired 8-bit and 16-bit GOB parity audit: identical entries, byte-identical non-MATs, 8-bit MATs vs 16-bit opaque MATs & shared 8-bit color-keyed MATs. |
 | `reseat_keys` | Reseated copies of the KEYs that change, inside the job. |
+| `audit_hierarchy_links` | Child, sibling and child-count columns of a 3DO against its parent column. |
+| `close_seams` | Closing surface on the open rims of rigid pieces at joints. The closed 3DO, inside the job. Give the role's PUP with the KEY folder. |
 
 A joint-gap sweep of a character cut at the stock stand KEY's seats:
 

@@ -58,6 +58,14 @@ report = closeSeamsFiles('body.3do', 'body-closed.3do', keyDir='3do/key', puppet
 
 It takes `keyDir` or `keyPaths` (KEY files named one by one), and `closeSeams`' options by keyword.
 
+Through the [MCP companion](MCP.md#what-close_seams-writes) the tool `close_seams` runs the same function on
+snapshots of allowlisted files and writes the closed model into its job directory:
+
+```json
+{"model_path": "/srv/authorized-models/mychar/mychar.3do", "key_dir": "/srv/authorized-models/mychar/key",
+ "pup_path": "/srv/authorized-models/stock/ky.pup"}
+```
+
 **Which KEYs you give decides what counts as a joint.** Give the KEYs the model's puppet plays and no
 others. `--puppet` reads only the KEYs the PUP lists from the folder and reports any it does not
 find. If it finds none of them it stops, because the folder is not the one the game loads them from

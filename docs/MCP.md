@@ -28,6 +28,8 @@ For general scene interaction, use this format-specific companion alongside the 
 | `audit_mats(...)` | Retail MAT safety & visual craft audit on loose MATs, a MAT folder, or every MAT referenced by a loose/GOB-packed 3DO: `>4` mips, `>256x256`, sky 1-mip rule, opaque index-0, CMP fullbright leakage, RGB565 pink greys, muted-stone mip saturation outliers, and 8-bit CMP light-table hue collapse at `0.5`/`0.6`. |
 | `audit_editions(gob_8bit_path, gob_16bit_path, ...)` | Paired 8-bit and 16-bit GOB parity audit (up to 1 GiB each): identical entry sets, byte-identical non-MAT files, 8-bit MATs in 8-bit GOB, 16-bit opaque MATs in 16-bit GOB, and shared byte-identical 8-bit color-keyed MATs. |
 | `reseat_keys(model_path, key_dir, ...)` | Reseat the KEYs of a folder for one 3DO. Writes reseated copies of the KEYs that change, only inside the job directory. |
+| `audit_hierarchy_links(path)` | [Hierarchy links](companion-models.md#checks) of one 3DO: each node's first-child, next-sibling and child-count columns against its parent column. The engine walks by the links; tools read the parent column. |
+| `close_seams(model_path, key_dir=None, ...)` | [Seam closures](seam-closures.md): close the open rims of rigid pieces where two pieces meet at a joint. Writes the closed 3DO only inside the job directory. |
 
 The `addon` setting selects the source for parsing, conversion, regression, packaging and the audits. Packaging requires `sith/blender_manifest.toml` and a top-level `LICENSE` in that checkout. Use matching source for the binding API, the geometry-only import option and the audit modules: an add-on without them gives `process_failed` with a diagnostic.
 
@@ -59,7 +61,7 @@ The same comparison works in an existing Blender Python script or Blender Lab se
 
 ## Audit tools
 
-The six audit tools and `reseat_keys` run the add-on's native audit and reseat modules on snapshots of their inputs. Each job runs `mcp_server/audit_worker.py`, a fixed worker, in the configured runtime. It loads the configured add-on's resource modules by path and does not register the add-on, import `bpy` or touch Blender data. Each page in the [audit reference](audits/README.md) explains what an audit checks and how to read it; this section covers the tools.
+The audit tools, `reseat_keys` and `close_seams` run the add-on's native audit, reseat and seam-closure modules on snapshots of their inputs. Each job runs `mcp_server/audit_worker.py`, a fixed worker, in the configured runtime. It loads the configured add-on's resource modules by path and does not register the add-on, import `bpy` or touch Blender data. Each page in the [audit reference](audits/README.md) explains what an audit checks and how to read it; this section covers the tools.
 
 ### Inputs
 
@@ -67,7 +69,7 @@ The six audit tools and `reseat_keys` run the add-on's native audit and reseat m
 - `key_dir` is a folder beneath a read root. Only regular `.key` files directly in it are used; subfolders are not searched. Links, junctions and other special entries are skipped and counted in `inputs.keys.skipped` (`links`, `not_regular`). KEY names that differ only in case are refused, because the engine looks KEYs up without case.
 - `keys` selects files of `key_dir` by plain file name, matched without case. Paths, wildcards and repeated names are refused.
 - Limits: at most 512 KEY files and 64 MiB per selection, 64 MiB per file, and 256 MiB for everything one job copies.
-- Ranges: `step` 0.05 to 1000 frames; `scale` 0.01 to 100; `geoset` 0 to 63; `reference_frame` -1,000,000 to 1,000,000; `stand_frame` 0 to 1,000,000; a numeric `floor` -1000 to 1000; `move_size` and `thing_height` 0 to 100; `waist_tuck` and `waist_lift` 0 to 0.01; `contacts` 1 to 64 node names or indices; `custom` a first slot 0 to 1024, `"names"`, or 1 to 64 slot numbers from 0 to 1024; `characters` 2 to 8, each with a name of 1 to 64 characters that no other character has, ignoring case.
+- Ranges: `step` 0.05 to 1000 frames; `scale` 0.01 to 100; `geoset` 0 to 63; `reference_frame` -1,000,000 to 1,000,000; `stand_frame` 0 to 1,000,000; a numeric `floor` -1000 to 1000; `move_size` and `thing_height` 0 to 100; `waist_tuck` and `waist_lift` 0 to 0.01; `contacts` 1 to 64 node names or indices; `custom` a first slot 0 to 1024, `"names"`, or 1 to 64 slot numbers from 0 to 1024; `characters` 2 to 8, each with a name of 1 to 64 characters that no other character has, ignoring case. For `close_seams`: `height` 0.01 to 2 rim radii, `rows` 1 to 4, `min_edges` 1 to 64.
 
 Every parameter is checked before a job is created. A refused call returns a tool error and creates no job. A runtime that cannot be started also returns a tool error.
 
@@ -90,6 +92,8 @@ Every parameter is checked before a job is created. A refused call returns a too
 | `audit_mats` | `mat_paths` (none), `mat_dir` (none), `model_path` (none; `.3do`, or `.gob` with `model_member`), `model_member` (none), `cmp_path` (none), `sky_mats` (none), `check_stone_saturation` (true) |
 | `audit_editions` | `gob_8bit_path` (`.gob` up to 1 GiB), `gob_16bit_path` (`.gob` up to 1 GiB), `cmp_path` (none) |
 | `reseat_keys` | `model_path`, `key_dir`, `keys` (all), `stand_key` (none), `stand_frame` (0), `rest_seats` (false), `waist_tuck` (0.0025), `waist_lift` (0), `check` (true) |
+| `audit_hierarchy_links` | `path` |
+| `close_seams` | `model_path`, `key_dir` (none), `keys` (all), `pup_path` (none), `height` (0.12), `rows` (1), `min_edges` (3), `geoset` (0), `target` (`"JKDF2"` or `"MOTS"`) |
 
 - `audit_ground`: `floor: "engine"` is where physics holds a standing player, from the template's `move_size` and `thing_height` (stock `walkplayer`: 0.065 and 0). KEYs named in `crouch_keys` play on the crouch floor; there are none by default. `crouch_keys`, `move_size` and `thing_height` are refused with any other floor. `contacts` adds contact slip for those nodes. `travel` maps movement-controlled KEY names to their (x, y) direction, for example `"kywalkf.key": [0, 1]`. Every name in `crouch_keys` and `travel` must be among the selected KEYs.
 - `lint_keys` loads each KEY the way the engine reads it (`strictTracks=False`), so it sees tracks the default loader refuses. It checks each header against the `target`'s limits (JOINTS, markers, names, FRAMES and FPS) with or without `model_path`; `model_path` adds the full binding audit, `joints_below_model` and position jumps.
@@ -103,6 +107,14 @@ The individual-clip tools play every KEY alone. The source version of `audit_mot
 `reseat_keys` writes a reseated copy of each KEY that changes, only into the job's `reseated` folder. It never changes an input. The worker lists each written file by name with its size and SHA-256. The server checks that each one is a regular file directly in that folder with those values, and that the folder holds nothing else. It then returns its own record of each file under `outputs`: `name`, `path`, `size` and `sha256`. Any other result is `invalid_report`.
 
 Install only the written files, after review. A GOB's KEYs replace the stock ones for every model in that install, so reseated stock KEYs change the other characters too. With `check: true` every written KEY is posed against its source; `audit.reseat.status` `fail` means a written KEY failed and must not be installed. The check shows that nothing else moved, not that the joints close: run `audit_articulation` before and after on the same KEYs, `step` and reference. The hip rule needs Kyle's layout (`k_hip`, `k_torso`, `k_lthigh`, `k_rthigh` and the seated joints, each named once). Run it before adding custom tracks that move the hip's frames.
+
+### What `close_seams` writes
+
+`close_seams` writes one file, the closed model, into the job's `closed` folder under the input's file name. It never changes an input, and it writes nothing when the status is `unchanged`. The server checks the file as it checks `reseat_keys`' files and returns it under `outputs`. The worker then reads the written file back and counts it against the `target`'s limits; `audit.seam_closures.read_back` holds its node and mesh counts and its budget status.
+
+The KEYs decide which seams are joints, so choose them with care. Give `key_dir` with `pup_path`, the model's gameplay PUP: the whole folder is snapshotted, only the KEYs the puppet lists are read, and `puppet_keys_not_found` names any that are missing. If none of them is in `key_dir`, the folder is the wrong one and the job stops with a diagnostic. A KEY made for another skeleton has tracks at node numbers that mean something else on this model, and read with the others it turns a seam that never opens into a joint. Without `pup_path`, `keys` selects the KEYs and the default is every `.key` file in `key_dir`; `keys` and `pup_path` together are refused. With no `key_dir` every seam counts as a joint. A KEY or model that cannot be read stops the job with a diagnostic.
+
+It adds faces, vertices and texture vertices to existing meshes. It adds no node and changes no KEY, texture or existing face. A closure that would take its mesh past a limit goes to a piece that rides with it, or is left open with the reason; `left_open_counts` gives the reasons. `closed` means every closure was made, not that a joint looks closed: compare `audit_articulation` or renders before and after, and check the model in the game. See [seam closures](seam-closures.md) for the method and its limits.
 
 ### Results
 
@@ -122,6 +134,8 @@ A job's `status` is `passed`, `source_changed`, `invalid_report`, `process_faile
 | `motion` | `measured`, `within_limits`, `over_limits`, `insufficient_coverage` |
 | `editions` | `clear`, `review`, `incompatible` |
 | `reseat` | `fail`, `review`, `reseated`, `unchanged` |
+| `hierarchy_links` | `consistent`, `inconsistent` |
+| `seam_closures` | `closed`, `partly_closed`, `unchanged` |
 
 A result has these fields:
 
@@ -129,7 +143,7 @@ A result has these fields:
 - `inputs`: the source path, SHA-256 and size of the model and the reference KEY; the KEY folder with its `count`, `bytes`, `skipped` and each file's `name`, `size` and `sha256`; or, for `audit_track_slots`, each character's model and KEYs. `audit_slot_ownership` adds `reference_model` and, when given, `puppet`; for a packed model, `model` holds `member` and `archive`.
 - `audit`: `schema` (`blender-sith-mcp-audit-v1`), `kind`, `runtime` (Python, NumPy and Blender versions), `audit_seconds`, `parameters`, `inputs` (model counts; KEYs loaded, and those that could not be read with their errors; the reference used), one section per check, `limits` (`rows` 64, `face_indices` 256, `findings` 32, `geosets` 4) and `full_report`.
 - `report`: the `path`, `sha256` and `size` of the complete `report.json` in the job directory.
-- `outputs`: `reseat_keys` only, as above.
+- `outputs`: `reseat_keys` and `close_seams` only, as above and below.
 - `progress` when the job did not complete: its `stage`, `keys_done`, `keys_total`, `current` and `elapsed_seconds`. `diagnostic` on `process_failed`.
 
 The summary keeps at most 64 rows of each list it cuts and gives the full count beside it as `<list>_total`. Face index lists keep 256 entries. The budget keeps the first 4 geoset rows, with `geosets_total`. The complete reports are in `report.json`.
@@ -146,14 +160,16 @@ The summary keeps at most 64 rows of each list it cuts and gives the full count 
 | `slot_ownership` | `findings`, conflicts first, then by KEY and slot; `keys_flagged` with each KEY's slots; `issue_counts` by classification (`foreign_body_motion`, `review_attachment`); `declared_body_slots`. `audit.inputs.keys` counts the KEYs checked, those from the puppet and those named. |
 | `motion` | Up to 32 `findings`, plus the deepest `pairs` and lowest `feet` for body jobs or the largest rotations in `crossfade` and `within` for whirl jobs. |
 | `reseat` | `changed_keys`; `per_key`, failed checks and unreadable KEYs first; the worst `check` values; `seats`. |
+| `hierarchy_links` | `nodes`, `roots`, `issue_counts` by kind, and `findings`, each with its `node` and `kind`. |
+| `seam_closures` | `closures`, those left open first, each with its piece, `neighbours`, `edges`, `faces_added`, `carried_by` and `left_open`; `seams`; `left_open_counts` by reason; `closures_carried`; `largest_mesh`; `puppet_keys_not_found`; `read_back`. |
 
 Most audits list each unreadable KEY with its error. Motion jobs require every selected KEY to load successfully. The audits list it under `audit.inputs.keys.skipped` (for `audit_track_slots`, under each character); `lint_keys` gives it an `unreadable_key` finding and counts it as `review`; `reseat_keys` lists it in `per_key` with the status `unreadable`. (The top-level `inputs.keys.skipped` is different: it counts the links and special entries the server did not copy.) When no KEY can be read, `audit_articulation`, `audit_ground` and `audit_segmentation` with `key_dir` end as `process_failed` with a diagnostic, and so does `audit_track_slots` when one character has no readable KEY. `lint_keys` and `reseat_keys` still end as `passed`, with section status `review`: read the lint's `totals.unreadable`, or the `unreadable` rows of the reseat's `per_key`. `audit_slot_ownership` is stricter: its verdict covers every KEY named, so one KEY or PUP row that cannot be read or found ends the job as `process_failed` with a diagnostic.
 
-The job directory holds `request.json`, the input copies (`input.3do`, `reference.key`, `keys/`, `characters/<n>/`), `report.json`, `result.json`, `progress.json`, `receipt.json`, `process.json`, `stdout.log`, `stderr.log`, `diagnostic.json` after a failure, and the isolated Blender preference folders. `reseat_keys` adds `stand/` and `reseated/`.
+The job directory holds `request.json`, the input copies (`input.3do`, `reference.key`, `keys/`, `characters/<n>/`), `report.json`, `result.json`, `progress.json`, `receipt.json`, `process.json`, `stdout.log`, `stderr.log`, `diagnostic.json` after a failure, and the isolated Blender preference folders. `reseat_keys` adds `stand/` and `reseated/`. `close_seams` adds `puppet.pup` and `closed/`.
 
 ### Time
 
-Audit jobs share the configured `timeout`. A full joint-gap sweep is slow: about 80 seconds for 91 KEYs on a 14,600-face model at step 2, after the model loads. A job that reaches the deadline stops with status `timeout` and its `progress`. Use `keys` or a larger `step` for a quicker run, or configure a `timeout` of about 300 seconds for full sweeps, and set the host's tool timeout above it.
+Audit jobs share the configured `timeout`. A full joint-gap sweep is slow: about 80 seconds for 91 KEYs on a 14,600-face model at step 2, after the model loads. A job that reaches the deadline stops with status `timeout` and its `progress`. Use `keys` or a larger `step` for a quicker run, or configure a `timeout` of about 300 seconds for full sweeps, and set the host's tool timeout above it. `close_seams` took about 10 seconds on a 20-node player body with the 62 KEYs its puppet plays, and about 40 seconds on a 26-node one.
 
 ### Examples
 
@@ -185,6 +201,13 @@ A reseat of a character's copy of the stock KEYs, seated on the stand KEY at fra
 ```json
 {"model_path": "/srv/authorized-models/mychar/mychar.3do", "key_dir": "/srv/authorized-models/mychar/key",
  "stand_key": "/srv/authorized-models/stock/kystand1.key"}
+```
+
+Seam closures of a player body, judged by the KEYs its puppet plays:
+
+```json
+{"model_path": "/srv/authorized-models/mychar/mychar.3do", "key_dir": "/srv/authorized-models/mychar/key",
+ "pup_path": "/srv/authorized-models/stock/ky.pup"}
 ```
 
 ## Installation
