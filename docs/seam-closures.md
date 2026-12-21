@@ -84,7 +84,7 @@ of 69 players took the seam between a full piece and its overflow piece for a jo
    changing anything.
 2. **Joints.** Two pieces that keep their rest-pose relation in every KEY given are not a joint,
    and their seam is left: a split torso, or an overflow piece that rides on its parent.
-   `stillPairs` is that test. Each KEY is posed alone at every entry, the clip endpoints and interval midpoints. The initial sample only rules out moving pairs early. With no KEYs every
+   `stillPairs` is that test. Each KEY is posed alone at every entry, the clip endpoints and interval midpoints. The end is `FRAMES` itself, where a KEY that holds stops. The initial sample only rules out moving pairs early. With no KEYs every
    seam is closed.
 3. **Shape.** Each piece gets its own closure on its own rim. A run of seam edges that goes all the
    way round is closed whole, whoever the neighbours are. A loop shared with several neighbours that

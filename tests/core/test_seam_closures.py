@@ -453,6 +453,20 @@ class LeftOpenTests(unittest.TestCase):
         key.nodes[2].keyframes[0].deltaRotation = Vector3f(3.0, 0.0, 0.0)
         self.assertFalse(stillPairs(model, [key], [(1, 2)]))
 
+    def test_motion_in_the_last_interval_makes_a_joint(self):
+        # The last entry sits at FRAMES - 1 with the pair on its seat. Only its delta moves the calf, on the way to
+        # FRAMES, which the engine plays and where a KEY that holds stops.
+        model = leg()
+        key = bendKey(model, 2, 0.0)
+        key.numFrames = 11                                            # entries at 0 and 10
+        self.assertEqual([k.frame for k in key.nodes[2].keyframes], [0.0, 10.0])
+        self.assertTrue(stillPairs(model, [key], [(1, 2)]))
+        self.assertEqual(closeSeams(model, [key])[1]['closures_made'], 0)
+        key.nodes[2].keyframes[-1].deltaRotation = Vector3f(40.0, 0.0, 0.0)
+        for samples in (1, 12):
+            self.assertFalse(stillPairs(model, [key], [(1, 2)], samples=samples))
+        self.assertEqual(closeSeams(model, [key])[1]['closures_made'], 2)
+
     def test_degenerate_flat_step_is_rolled_back_before_retry(self):
         meshes = []
         for i, z in enumerate((-.04, .04)):

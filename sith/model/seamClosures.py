@@ -266,8 +266,10 @@ def stillPairs(model, keys: Iterable, pairs: Iterable[Tuple[int, int]], *, sampl
 
     Check a spread of up to samples entries first to eliminate moving pairs cheaply. A
     surviving pair must also pass every other authored time and the midpoint of each
-    interval. A KEY can move via deltas and reset at the next entry. This is a discrete
-    test of individual KEYs, not a guarantee about blends or continuous interpolation.
+    interval. A KEY can move via deltas and reset at the next entry. The last interval
+    counts too: the engine plays on to FRAMES, and a KEY that holds at its end stops there,
+    past an entry at FRAMES - 1. This is a discrete test of individual KEYs, not a
+    guarantee about blends or continuous interpolation.
     """
     pairs = sorted({tuple(pair) for pair in pairs})
     if not pairs:
@@ -284,7 +286,8 @@ def stillPairs(model, keys: Iterable, pairs: Iterable[Tuple[int, int]], *, sampl
 
     rest = relations(restPose(model, vertices=False).frames)
     for key in keys:
-        times = sorted({0.0, float(max(0, key.numFrames - 1))} |
+        end = float(max(0, key.numFrames))
+        times = sorted({0.0, max(0.0, end - 1.0), end} |
                        {float(entry.frame) for node in key.nodes for entry in node.keyframes})
         probe = np.linspace(0, len(times) - 1, min(samples, len(times)), dtype=int)
         firstPass = [times[i] for i in probe]
