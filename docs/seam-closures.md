@@ -48,9 +48,20 @@ python -m sith.model.seamClosures body.3do body-closed.3do --keys 3do/key --pupp
 It prints the report and exits 0 when every closure was made, 1 when some were left open or nothing
 was changed. No file is written when nothing changed.
 
+`closeSeamsFiles` does the same from Python, file to file, and returns the report with `written`:
+
+```python
+from sith.model.seamClosures import closeSeamsFiles
+
+report = closeSeamsFiles('body.3do', 'body-closed.3do', keyDir='3do/key', puppetPath='misc/pup/ky.pup')
+```
+
+It takes `keyDir` or `keyPaths` (KEY files named one by one), and `closeSeams`' options by keyword.
+
 **Which KEYs you give decides what counts as a joint.** Give the KEYs the model's puppet plays and no
 others. `--puppet` reads only the KEYs the PUP lists from the folder and reports any it does not
-find. A KEY made for another skeleton has tracks at node numbers that mean something else on this
+find. If it finds none of them it stops, because the folder is not the one the game loads them from
+and with no KEYs every seam would count as a joint. A KEY made for another skeleton has tracks at node numbers that mean something else on this
 model. Red's first cohort run read every stock KEY, 146 of them made for other characters, and on 14
 of 69 players took the seam between a full piece and its overflow piece for a joint.
 

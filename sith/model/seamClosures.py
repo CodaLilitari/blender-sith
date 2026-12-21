@@ -83,7 +83,8 @@ from ..audit.budget import kBudgetTargets, kModelLimits
 from ..audit.pose import PoseLayer, poseModel, restPose
 from ..types import Vector2f, Vector3f
 
-__all__ = ['CLOSURE_STEPS', 'REST_VIEWS', 'REST_PIXELS_LET_PASS', 'pieceSeams', 'stillPairs', 'closeSeams']
+__all__ = ['CLOSURE_STEPS', 'REST_VIEWS', 'REST_PIXELS_LET_PASS', 'pieceSeams', 'stillPairs', 'closeSeams',
+           'closeSeamsFiles']
 
 # Where the closure's new vertex is tried, in this order. ('height', m): m times ``height`` rim
 # radii along the rim's normal, positive toward the neighbour, negative into the piece itself.
@@ -912,10 +913,64 @@ def closeSeams(model, keys: Iterable = (), *, geoset: int = 0, height: float = 0
     return out, report
 
 
-def main(argv=None) -> int:
+def closeSeamsFiles(modelPath, outputPath, *, keyDir=None, keyPaths=None, puppetPath=None,
+                    comment: str = 'Seam closures by sith.model.seamClosures.', **options) -> Dict:
+    """Close the seams of the 3DO at ``modelPath`` and write the result to ``outputPath``.
+
+    The KEYs that drive the model come from ``keyDir`` (a folder) or ``keyPaths`` (KEY files), not
+    both. With ``puppetPath`` (the model's PUP) only the KEYs it lists are read, looked up by file
+    name without case, and those not found are listed under ``puppet_keys_not_found``: a KEY made
+    for another skeleton has tracks at node numbers that mean something else on this model. When
+    none of the puppet's KEYs is among those given, the folder is the wrong one and a ``ValueError``
+    says so, because with no KEYs every seam would count as a joint.
+    ``options`` are the keyword options of ``closeSeams``.
+
+    Returns ``closeSeams``' report with ``written``: the output path, or ``None`` when the status
+    is ``unchanged`` and nothing was written. The input is never changed; the output is written in
+    the input's 3DO version with ``comment`` as its header comment.
+    """
     from .model3doLoader import load3do
     from .model3doWriter import save3do
     from ..audit.articulation import loadKeyFolder
+    from ..key.keyLoader import loadKey
+    if keyDir is not None and keyPaths is not None:
+        raise ValueError('Give keyDir or keyPaths, not both')
+    if puppetPath is not None and keyDir is None and keyPaths is None:
+        raise ValueError('A puppet needs the KEYs it lists: give keyDir or keyPaths')
+    model, version = load3do(modelPath)
+    files = None
+    if keyPaths is not None:
+        files = {}
+        for item in map(Path, keyPaths):
+            if item.name.casefold() in files:
+                raise ValueError(f'KEY file name {item.name!r} is given twice (names are matched without case)')
+            files[item.name.casefold()] = item
+    missing = None
+    if puppetPath is not None:
+        from ..audit.slotownership import puppetKeyUses
+        wanted = {Path(name).name for name in puppetKeyUses(Path(puppetPath).read_text(encoding='latin1'))}
+        if files is None:
+            files = {item.name.casefold(): item for item in Path(keyDir).iterdir() if item.is_file()}
+        keys = {name: loadKey(files[name]) for name in sorted(wanted) if name in files}
+        missing = sorted(wanted - set(files))
+        if wanted and not keys:
+            raise ValueError(f'None of the {len(wanted)} KEYs the puppet lists is among the KEYs given; '
+                             'give the KEYs the game loads for this model')
+    elif files is not None:
+        keys = {item.name: loadKey(item) for item in files.values()}
+    else:
+        keys = loadKeyFolder(keyDir) if keyDir is not None else {}
+    out, report = closeSeams(model, keys, **options)
+    if missing is not None:
+        report['puppet_keys_not_found'] = missing
+    report['written'] = None
+    if report['status'] != 'unchanged':
+        save3do(out, outputPath, version, comment)
+        report['written'] = str(outputPath)
+    return report
+
+
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description='Close the seams between a 3DO\'s rigid pieces and write a new 3DO.')
     parser.add_argument('model')
     parser.add_argument('output')
@@ -931,25 +986,10 @@ def main(argv=None) -> int:
     options = parser.parse_args(argv)
     if options.puppet and not options.keys:
         parser.error('--puppet needs --keys')
-    model, version = load3do(options.model)
-    missing = None
-    if options.puppet:
-        # A KEY made for another skeleton has tracks at node numbers that mean something else on this model. Read
-        # only what the puppet plays.
-        from ..audit.slotownership import puppetKeyUses
-        from ..key.keyLoader import loadKey
-        wanted = {Path(name).name for name in puppetKeyUses(Path(options.puppet).read_text(encoding='latin1'))}
-        found = {item.name.casefold(): item for item in Path(options.keys).iterdir() if item.is_file()}
-        keys = {name: loadKey(found[name]) for name in sorted(wanted) if name in found}
-        missing = sorted(wanted - set(found))
-    else:
-        keys = loadKeyFolder(options.keys) if options.keys else {}
-    out, report = closeSeams(model, keys, geoset=options.geoset, height=options.height, rows=options.rows,
-                             minEdges=options.min_edges, target=options.target)
-    if missing is not None:
-        report['puppet_keys_not_found'] = missing
-    if report['status'] != 'unchanged':
-        save3do(out, options.output, version, options.comment)
+    report = closeSeamsFiles(options.model, options.output, keyDir=options.keys or None,
+                             puppetPath=options.puppet or None, comment=options.comment, geoset=options.geoset,
+                             height=options.height, rows=options.rows, minEdges=options.min_edges,
+                             target=options.target)
     json.dump(report, sys.stdout, indent=1)
     sys.stdout.write('\n')
     return 0 if report['status'] == 'closed' else 1

@@ -18,7 +18,8 @@ from sith.key.keyWriter import saveKey
 from sith.model.model3do import Mesh3do, Mesh3doFace, Mesh3doNode, Model3do, Model3doGeoSet
 from sith.model.model3doLoader import Model3doFileVersion, load3do
 from sith.model.model3doWriter import save3do
-from sith.model.seamClosures import CLOSURE_STEPS, REST_VIEWS, closeSeams, main, pieceSeams, stillPairs
+from sith.model.seamClosures import (CLOSURE_STEPS, REST_VIEWS, closeSeams, closeSeamsFiles, main, pieceSeams,
+                                     stillPairs)
 from sith.types import Vector2f, Vector3f, Vector4f
 
 RADIUS = 0.02
@@ -481,6 +482,48 @@ class LeftOpenTests(unittest.TestCase):
             self.assertEqual(sum('carried_by' in c for c in pupKeys['closures']), 1)
             back, _ = load3do(folder / 'out.3do')
             self.assertEqual(auditBudget(back)['status'], 'within_limits')
+
+    def test_files_in_files_out_with_named_keys_and_a_puppet(self):
+        # The same body through closeSeamsFiles, with the KEYs named one by one as a job's snapshot names them.
+        model = self.fullThighWithRider()
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / 'keys').mkdir()
+            save3do(model, folder / 'leg.3do', Model3doFileVersion.Version2_1, 'seam closure test')
+            source = (folder / 'leg.3do').read_bytes()
+            saveKey(bendKey(model, 2, name='bend.key'), folder / 'keys' / 'Bend.KEY', 'seam closure test')
+            saveKey(bendKey(model, 3, name='other.key'), folder / 'keys' / 'other.key', 'seam closure test')
+            (folder / 'leg.pup').write_text('mode=0\nstand bend.key 1 2 3\nwalk absent.key 1 2 3\n', encoding='latin1')
+            paths = sorted((folder / 'keys').iterdir())
+            report = closeSeamsFiles(folder / 'leg.3do', folder / 'out.3do', keyPaths=paths,
+                                     puppetPath=folder / 'leg.pup', comment='closed in a test')
+            self.assertEqual((report['status'], report['keys'], report['puppet_keys_not_found']),
+                             ('closed', 1, ['absent.key']))                               # Bend.KEY is bend.key
+            self.assertEqual(report['written'], str(folder / 'out.3do'))
+            self.assertIn('closed in a test', (folder / 'out.3do').read_text(encoding='latin1').splitlines()[0])
+            self.assertEqual((folder / 'leg.3do').read_bytes(), source)
+            back, version = load3do(folder / 'out.3do')
+            self.assertEqual(version, Model3doFileVersion.Version2_1)
+            self.assertEqual(auditBudget(back)['status'], 'within_limits')
+            # Without the puppet both named KEYs are read, and the cuff is a joint again.
+            both = closeSeamsFiles(folder / 'leg.3do', folder / 'both.3do', keyPaths=paths)
+            self.assertEqual((both['status'], both['keys']), ('partly_closed', 2))
+            self.assertNotIn('puppet_keys_not_found', both)
+            # A model with nothing to close is not written.
+            again = closeSeamsFiles(folder / 'out.3do', folder / 'again.3do', keyPaths=paths,
+                                    puppetPath=folder / 'leg.pup')
+            self.assertEqual((again['status'], again['written']), ('unchanged', None))
+            self.assertFalse((folder / 'again.3do').exists())
+            with self.assertRaisesRegex(ValueError, 'not both'):
+                closeSeamsFiles(folder / 'leg.3do', folder / 'x.3do', keyDir=folder / 'keys', keyPaths=paths)
+            with self.assertRaisesRegex(ValueError, 'puppet needs'):
+                closeSeamsFiles(folder / 'leg.3do', folder / 'x.3do', puppetPath=folder / 'leg.pup')
+            with self.assertRaisesRegex(ValueError, 'None of the 2 KEYs the puppet lists'):
+                closeSeamsFiles(folder / 'leg.3do', folder / 'x.3do', keyPaths=[folder / 'keys' / 'other.key'],
+                                puppetPath=folder / 'leg.pup')
+            with self.assertRaisesRegex(ValueError, 'given twice'):
+                closeSeamsFiles(folder / 'leg.3do', folder / 'x.3do', keyPaths=[paths[0], folder / 'bend.key'])
+            self.assertFalse((folder / 'x.3do').exists())
 
     def test_closing_a_closed_model_again_changes_nothing(self):
         model = leg()
