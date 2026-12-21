@@ -262,33 +262,41 @@ def pieceSeams(model, *, geoset: int = 0, weld: float = 2e-5) -> List[dict]:
 
 def stillPairs(model, keys: Iterable, pairs: Iterable[Tuple[int, int]], *, samples: int = 12,
                tolerance: float = 1e-5) -> Set[Tuple[int, int]]:
-    """The ``pairs`` of nodes that keep their rest-pose relation in every one of ``keys``.
+    """Return pairs whose relative transform stays at rest across the supplied KEYs.
 
-    Each KEY is posed alone at its entries' frames (thinned to about ``samples`` of them when it has
-    more). A pair moves when any term of the second node's frame, seen from the first, differs
-    from the rest pose by more than ``tolerance``. With no KEYs every pair is still.
+    Check a spread of up to samples entries first to eliminate moving pairs cheaply. A
+    surviving pair must also pass every other authored time and the midpoint of each
+    interval. A KEY can move via deltas and reset at the next entry. This is a discrete
+    test of individual KEYs, not a guarantee about blends or continuous interpolation.
     """
     pairs = sorted({tuple(pair) for pair in pairs})
     if not pairs:
         return set()
+    if samples < 1:
+        raise ValueError('samples must be positive')
     first = np.array([pair[0] for pair in pairs])
     second = np.array([pair[1] for pair in pairs])
+    active = np.arange(len(pairs))
 
     def relations(frames):
-        return np.linalg.inv(frames[first]) @ frames[second]
+        # Invert each joint once, even when testing all pairs of a large rig.
+        return np.linalg.inv(frames)[first[active]] @ frames[second[active]]
 
     rest = relations(restPose(model, vertices=False).frames)
-    still = np.ones(len(pairs), dtype=bool)
     for key in keys:
-        times = sorted({0.0} | {float(entry.frame) for node in key.nodes for entry in node.keyframes})
-        if len(times) > samples:
-            times = times[::max(1, len(times) // samples)]
-        for time in times:
+        times = sorted({0.0, float(max(0, key.numFrames - 1))} |
+                       {float(entry.frame) for node in key.nodes for entry in node.keyframes})
+        probe = np.linspace(0, len(times) - 1, min(samples, len(times)), dtype=int)
+        firstPass = [times[i] for i in probe]
+        seen = set(firstPass)
+        remaining = [t for t in times if t not in seen]
+        midpoints = [(a + b) * 0.5 for a, b in zip(times, times[1:])]
+        for time in firstPass + remaining + midpoints:
             now = relations(poseModel(model, (PoseLayer(key, time),), vertices=False).frames)
-            still &= np.abs(now - rest).max(axis=(1, 2)) <= tolerance
-            if not still.any():
+            active = active[np.abs(now - rest[active]).max(axis=(1, 2)) <= tolerance]
+            if not len(active):
                 return set()
-    return {pair for pair, keeps in zip(pairs, still) if keeps}
+    return {pairs[i] for i in active}
 
 
 _directions = None
@@ -772,7 +780,13 @@ def _build(model, geoset, carried, scene, weld, height, rows, minEdges, still, l
                     tried.append([label, *cache[cacheKey]])
                     continue
                 into = target.mesh
-                mark = (len(into.vertices), len(into.normals), len(into.vertexColors), len(into.uvs), len(into.faces))
+                buffers = (into.vertices, into.normals, into.vertexColors, into.uvs, into.faces)
+                mark = tuple(map(len, buffers))
+
+                def rollback():
+                    for buffer, size in zip(buffers, mark):
+                        del buffer[size:]
+
                 try:
                     if kind == 'height':
                         got = _addClosure(piece, loop, height=height * amount, rows=rows, closed=closed,
@@ -782,11 +796,18 @@ def _build(model, geoset, carried, scene, weld, height, rows, minEdges, still, l
                         got = _addClosure(piece, loop, rows=rows, closed=closed, apex=centre + amount * (axis - centre),
                                           carrier=carrier, toCarrier=toCarrier)
                 except ValueError as exc:
+                    rollback()
                     record['left_open'] = str(exc)
                     record.pop('carried_by', None)
                     record['mesh'] = piece.meshIdx
                     settled = True
                     break
+                # Every rim edge needs the complete strip to the apex. A flat step
+                # on collinear edges can silently lose some or all of its triangles.
+                if got['faces_added'] != newFaces or not got['faces_added']:
+                    rollback()
+                    record.setdefault('degenerate_steps', []).append(label)
+                    continue
                 tris = _closureTriangles(target, carried, mark[4])
                 if cacheKey not in cache:
                     cache[cacheKey] = _showsOverSkin(tris, scene, {i, *neighbours})
@@ -800,12 +821,13 @@ def _build(model, geoset, carried, scene, weld, height, rows, minEdges, still, l
                     record['_step'] = number
                     settled = True
                     break
-                del (into.vertices[mark[0]:], into.normals[mark[1]:], into.vertexColors[mark[2]:],
-                     into.uvs[mark[3]:], into.faces[mark[4]:])
+                rollback()
             if not settled:
                 record.pop('carried_by', None)
                 record['mesh'] = piece.meshIdx
                 record['left_open'] = 'every step left to try shows over the skin in the rest pose'
+                if record.get('degenerate_steps'):
+                    record['left_open'] = 'no complete closure passed the rest test; degenerate steps discarded'
                 if closed and len(neighbours) > 1:
                     record['left_open'] += '; tried again neighbour by neighbour'
                     for j in neighbours:
@@ -937,11 +959,28 @@ def closeSeamsFiles(modelPath, outputPath, *, keyDir=None, keyPaths=None, puppet
         raise ValueError('Give keyDir or keyPaths, not both')
     if puppetPath is not None and keyDir is None and keyPaths is None:
         raise ValueError('A puppet needs the KEYs it lists: give keyDir or keyPaths')
+    # The direct API and CLI do not have the MCP's fresh job directory.
+    # samefile also catches existing hard links, including NTFS aliases.
+    destination = Path(outputPath)
+
+    def protect(path):
+        path = Path(path)
+        if destination.resolve() == path.resolve() or (destination.exists() and destination.samefile(path)):
+            raise ValueError(f'Output would replace input {path.name!r}')
+
+    protect(modelPath)
+    if puppetPath is not None:
+        protect(puppetPath)
+    if keyDir is not None and destination.exists():
+        for item in Path(keyDir).iterdir():
+            if item.suffix.casefold() == '.key' and item.is_file():
+                protect(item)
     model, version = load3do(modelPath)
     files = None
     if keyPaths is not None:
         files = {}
         for item in map(Path, keyPaths):
+            protect(item)
             if item.name.casefold() in files:
                 raise ValueError(f'KEY file name {item.name!r} is given twice (names are matched without case)')
             files[item.name.casefold()] = item
@@ -953,7 +992,7 @@ def closeSeamsFiles(modelPath, outputPath, *, keyDir=None, keyPaths=None, puppet
             files = {item.name.casefold(): item for item in Path(keyDir).iterdir() if item.is_file()}
         keys = {name: loadKey(files[name]) for name in sorted(wanted) if name in files}
         missing = sorted(wanted - set(files))
-        if wanted and not keys:
+        if not keys:
             raise ValueError(f'None of the {len(wanted)} KEYs the puppet lists is among the KEYs given; '
                              'give the KEYs the game loads for this model')
     elif files is not None:
@@ -963,6 +1002,7 @@ def closeSeamsFiles(modelPath, outputPath, *, keyDir=None, keyPaths=None, puppet
     out, report = closeSeams(model, keys, **options)
     if missing is not None:
         report['puppet_keys_not_found'] = missing
+        report['puppet_keys_complete'] = not missing
     report['written'] = None
     if report['status'] != 'unchanged':
         save3do(out, outputPath, version, comment)

@@ -63,6 +63,37 @@ class DenseConstantLayoutTests(unittest.TestCase):
         np.testing.assert_allclose(c.evaluate(2, [0.0, 9.0]), [7.0, 7.0])
         self.assertEqual(c.total, 3)
 
+    def test_opposite_dense_signs_are_aligned_before_sampling(self):
+        rows = np.array([[0., 0., 0., 1.], [0., 0., 0., -1.], [0., 0., 0., 1.]])
+        before = rows.copy()
+        c = ClipCurves(denseSamples=rows, denseCurveCount=4, denseRate=1.0)
+        # Sample out of order so sign alignment cannot rely on requested times.
+        out = sampleTransformChannels(c, [(7, 2, 4)], {7: 'arm'}, [1.5, 0.5, 1.0, 0.0, 2.0])
+        np.testing.assert_allclose(out['arm']['rotation'], [[0, 0, 0, 1]] * 5)
+        np.testing.assert_array_equal(rows, before)
+
+    def test_dense_rotation_uses_short_arc_and_correct_curve_offset(self):
+        # One streamed float, three dense translation curves, a dense rotation,
+        # and a constant scale. The second quaternion encodes a positive 90° turn.
+        root = 17
+        q = math.sqrt(0.5)
+        rows = [[0, 2, 4, 0, 0, 0, 1], [2, 4, 6, 0, 0, -q, -q]]
+        c = ClipCurves(streamedCount=1, denseSamples=rows, denseCurveCount=7, denseRate=2.0,
+                       denseBegin=3.0, constants=[1, 1, 1])
+        bindings = [(8, 7, 114), (root, 1, 4), (root, 2, 4), (root, 3, 4)]
+        result = sampleTransformChannels(c, bindings, {root: 'head'}, [0., 3.25, 4.])['head']
+        np.testing.assert_allclose(result['rotation'], [[0, 0, 0, 1],
+                                                        [0, 0, math.sin(math.pi / 8), math.cos(math.pi / 8)],
+                                                        [0, 0, q, q]])
+        np.testing.assert_allclose(result['position'][1], [1, 3, 5])
+
+    def test_invalid_rotation_does_not_emit_nonfinite_values(self):
+        for component in (0.0, 1e-20, math.inf, math.nan):
+            bad = [0., 0., 0., component]
+            for c in (ClipCurves(constants=bad), ClipCurves(denseSamples=bad, denseCurveCount=4)):
+                with self.assertRaisesRegex(ValueError, 'quaternion'):
+                    sampleTransformChannels(c, [(7, 2, 4)], {7: 'arm'}, [0.0])
+
     def test_layout_counts_curves_per_binding(self):
         self.assertEqual([curveCount(4, a) for a in (1, 2, 3, 4)], [3, 4, 3, 3])
         self.assertEqual(curveCount(114, 1), 1)

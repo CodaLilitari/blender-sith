@@ -191,7 +191,7 @@ its options and report fields.
 
 ## MCP tools
 
-The optional MCP companion provides 18 default tools in this source revision. It uses allowlisted inputs and reads
+The optional MCP companion provides 23 default tools in this source revision. It uses allowlisted inputs and reads
 large GOBs in place. Configuring character roots adds [seven character tools](character-tools.md).
 
 | Tool | Use |
@@ -215,6 +215,11 @@ large GOBs in place. Configuring character roots adds [seven character tools](ch
 | `reseat_keys` | Reseated copies of the KEYs that change, inside the job. |
 | `audit_hierarchy_links` | Child, sibling and child-count columns of a 3DO against its parent column. |
 | `close_seams` | Closing surface on the open rims of rigid pieces at joints. The closed 3DO, inside the job. Give the role's PUP with the KEY folder. |
+| `audit_uv_coverage` | Texel coverage on the selected UV grid at each requested mip. |
+| `render_material_preview` | Albedo and joint ID images from a matched view of the native model. |
+| `bake_rgb565` | Encode a new texture or project a masked detail onto an RGB565 page in the job folder. |
+
+See [texture jobs](texture-jobs.md) for the UV grid choice and projection checks.
 
 A joint-gap sweep of a character cut at the stock stand KEY's seats:
 

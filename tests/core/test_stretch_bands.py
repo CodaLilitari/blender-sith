@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Blend-node math for stretch triangles on synthetic data (no Blender, no game data)."""
+import itertools
 import math
 import unittest
 
@@ -8,12 +9,16 @@ import numpy as np
 from sith.audit.pose import rotationMatrix
 from sith.model.stretchBands import (allocateBands, bandLimits, bandPolygon, bandStretch, fitRigid, groupCells,
                                      halfFrameDrift, matrixFromPyr, meanRotation, pyrFromMatrix, restFrame,
-                                     stretchFaces, telescopeReach, triangleGrid)
+                                     stretchFaces, telescopeReach, triangleGrid, weightBandPolygon)
+
+
+def signedArea(points):
+    p = np.asarray(points, float)
+    return 0.5 * sum(p[i, 0] * p[(i + 1) % len(p), 1] - p[(i + 1) % len(p), 0] * p[i, 1] for i in range(len(p)))
 
 
 def area(points):
-    p = np.asarray(points, float)
-    return 0.5 * abs(sum(p[i, 0] * p[(i + 1) % len(p), 1] - p[(i + 1) % len(p), 0] * p[i, 1] for i in range(len(p))))
+    return abs(signedArea(points))
 
 
 class StretchBandTests(unittest.TestCase):
@@ -27,13 +32,17 @@ class StretchBandTests(unittest.TestCase):
         self.assertEqual(found['three'], [2])
 
     def test_bands_partition_the_triangle(self):
-        for bones in ([0, 0, 1], [0, 1, 1], [1, 0, 0]):
+        for bones in itertools.product((0, 1), repeat=3):
+            if len(set(bones)) < 2:
+                continue
             for K in (1, 2, 5):
                 total = 0.0
                 for k in range(K):
                     poly = bandPolygon(bones, 0, *bandLimits(k, K))
                     self.assertTrue(np.allclose(poly.sum(1), 1.0))
-                    total += area(poly @ self.corners)
+                    part = signedArea(poly @ self.corners)
+                    self.assertGreater(part, 0.0, (bones, k, K))
+                    total += part
                 self.assertAlmostEqual(total, area(self.corners), places=12)
 
     def test_band_weight_on_bone_a(self):
@@ -58,6 +67,29 @@ class StretchBandTests(unittest.TestCase):
         frames = np.array([self.corners, self.corners * [3.0, 1.0, 1.0]])
         self.assertAlmostEqual(bandStretch([0, 1, 1], 0, 1.0, 0.0, self.corners, frames), 3.0)
         self.assertAlmostEqual(bandStretch([0, 1, 1], 0, 1.0, 0.0, self.corners, frames[:1]), 1.0)
+
+    def test_stretch_uses_both_cross_bone_edges_in_any_order(self):
+        # Only edge 1->2 stretches. Reordering the triangle or naming the other
+        # bone first must not change how far the plates need to telescope.
+        rest = np.array([[0, 0, 0], [1, 0, 0], [0.9, 0.1, 0]])
+        moved = rest.copy()
+        moved[2, 0] = -0.9
+        expected = np.linalg.norm(moved[2] - moved[1]) / np.linalg.norm(rest[2] - rest[1])
+        for order in itertools.permutations(range(3)):
+            idx = list(order)
+            bones = np.array([3, 3, 5])[idx]
+            for first in (3, 5):
+                for hi, lo in ((1.0, 0.0), (0.75, 0.5)):
+                    stretch = bandStretch(bones, first, hi, lo, rest[idx], [rest[idx], moved[idx]])
+                    self.assertAlmostEqual(stretch, expected)
+
+    def test_constant_share_on_cut_belongs_to_one_band(self):
+        for value in (0.0, 0.25, 0.5, 0.75, 1.0):
+            bands = [weightBandPolygon([value] * 3, k / 4, (k + 1) / 4) for k in range(4)]
+            covered = [k for k, band in enumerate(bands) if band is not None]
+            self.assertEqual(covered, [min(int(value * 4), 3)])
+            np.testing.assert_array_equal(bands[covered[0]], np.eye(3))
+        self.assertIsNone(weightBandPolygon([0.5] * 3, 0.5, 0.5))
 
     def test_grid_covers_triangle_once(self):
         for sub in (1, 3, 8):

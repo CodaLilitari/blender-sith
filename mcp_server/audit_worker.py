@@ -733,6 +733,7 @@ def close_seams(request, progress):
     cut(summary, "seams", report["seams"])
     cut(summary, "shared_meshes", report["shared_meshes"])
     if "puppet_keys_not_found" in report:
+        summary["puppet_keys_complete"] = report["puppet_keys_complete"]
         cut(summary, "puppet_keys_not_found", report["puppet_keys_not_found"])
     outputs = []
     record = {"model": info, "keys": {"count": len(paths), "read": report["keys"]}}

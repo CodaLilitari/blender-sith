@@ -2,7 +2,7 @@
 
 The released 1.3.0 server has 13 tools. This source revision adds `audit_motion` for layered poses and KEY transitions and `inspect_motion_routes` for static COG inspection. The local stdio server can trace COG animation calls, inspect and convert models, check KEY binding, run the [asset audits](#audit-tools), reseat KEYs, run regressions and package the extension. It uses the official Python MCP SDK. Blender jobs run in a fresh process using background Blender or Python with `bpy`. Installing the ordinary Blender extension does not start a server, open a port, or add dependencies to Blender.
 
-The companion offers 21 tools by default. Adding explicit `character_roots` enables [seven character tools](character-tools.md) for local FBX and packed Blender rigs, including expression checks, mesh contact tests, matched stills and MP4 playback. Character inputs have their own allowlist.
+The companion offers 23 tools by default. Adding explicit `character_roots` enables [seven character tools](character-tools.md) for local FBX and packed Blender rigs, including expression checks, mesh contact tests, matched stills and MP4 playback. Character inputs have their own allowlist.
 
 Keep the companion and `addon` setting on the same revision. For the full tool set described here, point `addon` at the matching source tree.
 
@@ -120,7 +120,11 @@ The individual-clip tools play every KEY alone. The source version of `audit_mot
 
 Install only the written files, after review. A GOB's KEYs replace the stock ones for every model in that install, so reseated stock KEYs change the other characters too. With `check: true` every written KEY is posed against its source; `audit.reseat.status` `fail` means a written KEY failed and must not be installed. The check shows that nothing else moved, not that the joints close: run `audit_articulation` before and after on the same KEYs, `step` and reference. The hip rule needs Kyle's layout (`k_hip`, `k_torso`, `k_lthigh`, `k_rthigh` and the seated joints, each named once). Run it before adding custom tracks that move the hip's frames.
 
+The hierarchy check requires a single root at row 0 for export. It validates stored links even when the child count stops the walk earlier. Inspect `root_index`, `unexpected_child`, `unexpected_sibling` and range or cycle findings alongside the reachability results.
+
 ### What `close_seams` writes
+
+With a PUP, `puppet_keys_complete` indicates whether every named KEY was present. Resolve missing keys before using closures in a build. The tool rejects an empty PUP. It tests all authored entry times and interval midpoints, one KEY at a time. A blended or layered pose still needs a separate check.
 
 `close_seams` writes one file, the closed model, into the job's `closed` folder under the input's file name. It never changes an input, and it writes nothing when the status is `unchanged`. The server checks the file as it checks `reseat_keys`' files and returns it under `outputs`. The worker then reads the written file back and counts it against the `target`'s limits; `audit.seam_closures.read_back` holds its node and mesh counts and its budget status.
 
@@ -181,7 +185,7 @@ The job directory holds `request.json`, the input copies (`input.3do`, `referenc
 
 ### Time
 
-Audit jobs share the configured `timeout`. A full joint-gap sweep is slow: about 80 seconds for 91 KEYs on a 14,600-face model at step 2, after the model loads. A job that reaches the deadline stops with status `timeout` and its `progress`. Use `keys` or a larger `step` for a quicker run, or configure a `timeout` of about 300 seconds for full sweeps, and set the host's tool timeout above it. `close_seams` took about 10 seconds on a 20-node player body with the 62 KEYs its puppet plays, and about 40 seconds on a 26-node one.
+Audit jobs share the configured `timeout`. A full joint-gap sweep is slow: about 80 seconds for 91 KEYs on a 14,600-face model at step 2, after the model loads. A job that reaches the deadline stops with status `timeout` and its `progress`. Use `keys` or a larger `step` for a quicker run, or configure a `timeout` of about 300 seconds for full sweeps, and set the host's tool timeout above it. The cost of `close_seams` depends on the number of authored entries and surviving carrier pairs.
 
 ### Examples
 

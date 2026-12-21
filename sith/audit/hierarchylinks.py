@@ -10,11 +10,11 @@ When the columns disagree, the game moves a node with a different chain than the
 describes, or never reaches it at all, and an editor that rebuilds from parents shows a model
 that the game does not draw.
 
-``auditHierarchyLinks`` rebuilds the links from the parent column, in the order of the rows, and
-compares each stored link with them. Siblings in any order are accepted: the engine visits them
-in link order and the matrices do not depend on it. Unreachable nodes, cycles in either the
-parent column or the sibling chains, and a root count other than one are reported. The model is
-not changed; ``Model3do.reorderNodes`` rebuilds the links when an edit is intended.
+``auditHierarchyLinks`` compares the linked children with the parent column, accepting siblings
+in any order. The exporter places the sole root at row 0 of a nonempty 3DO and sets unused
+pointers to -1. Check those stored fields separately from the count-limited walk. A stray terminal
+pointer is a structural fault even when it cannot affect the matrices visited by that walk.
+The model is not changed. ``Model3do.reorderNodes`` rebuilds links when an edit is intended.
 
 Run ``python -m sith.audit.hierarchylinks model.3do`` for a JSON report.
 """
@@ -35,21 +35,31 @@ def auditHierarchyLinks(model) -> Dict:
 
     Returns ``status`` (``consistent`` or ``inconsistent``), ``nodes``, ``roots`` and ``findings``.
     Each finding names its node and kind: ``parent_out_of_range``, ``parent_cycle``,
-    ``root_count``, ``child_count``, ``child_out_of_range``, ``sibling_out_of_range``,
+    ``root_count``, ``root_index``, ``child_count``, ``child_out_of_range``, ``sibling_out_of_range``,
+    ``unexpected_child`` or ``unexpected_sibling`` (an unused link with a valid node index),
     ``sibling_cycle``, ``foreign_child`` (a linked child whose parent column names another node),
     ``missing_child`` (a node whose parent column names this node but the links never reach it)
-    and ``unreachable`` (a node the engine's walk from the root does not visit).
+    and ``unreachable`` (a node the count-limited walk from entry 0 does not visit).
     """
     nodes = model.meshHierarchy
     count = len(nodes)
     findings: List[Dict] = []
     parents = [node.parentIdx for node in nodes]
-    for index, parent in enumerate(parents):
+    for index, node in enumerate(nodes):
+        parent, child, sibling = node.parentIdx, node.firstChildIdx, node.siblingIdx
         if parent < -1 or parent >= count:
             findings.append(_finding('parent_out_of_range', index, parent=parent))
+        if child < -1 or child >= count or (node.numChildren > 0 and child == -1):
+            findings.append(_finding('child_out_of_range', index, child=child))
+        elif node.numChildren == 0 and child != -1:
+            findings.append(_finding('unexpected_child', index, child=child))
+        if sibling < -1 or sibling >= count:
+            findings.append(_finding('sibling_out_of_range', index, sibling=sibling))
     roots = [index for index, parent in enumerate(parents) if parent == -1]
     if count and len(roots) != 1:
         findings.append(_finding('root_count', roots[0] if roots else -1, roots=roots))
+    elif roots and roots[0] != 0:
+        findings.append(_finding('root_index', roots[0]))
     for index in range(count):
         seen, current = set(), index
         while 0 <= current < count and current not in seen:
@@ -64,29 +74,33 @@ def auditHierarchyLinks(model) -> Dict:
         if 0 <= parent < count:
             expected[parent].append(index)
 
+    # Mark every sibling link followed or flagged as a cycle. Other links (including
+    # the root's and each chain's last link) must be -1 even if never dereferenced.
+    checkedSiblings = set()
+
     def walk(index):
         """Children as the engine reaches them; stops at bad indices or repeated siblings."""
         node = nodes[index]
         reached, current, steps = [], node.firstChildIdx, max(node.numChildren, 0)
-        if steps and not 0 <= current < count:
-            findings.append(_finding('child_out_of_range', index, child=current))
-            return reached
         while steps and 0 <= current < count:
-            if current in reached:
-                findings.append(_finding('sibling_cycle', index, at=current))
-                break
             reached.append(current)
             steps -= 1
             following = nodes[current].siblingIdx
-            if steps and not 0 <= following < count:
+            if following in reached:
+                checkedSiblings.add(current)
+                findings.append(_finding('sibling_cycle', index, at=following))
+                break
+            if not steps:
+                break
+            checkedSiblings.add(current)
+            if following == -1:
                 findings.append(_finding('sibling_out_of_range', current, sibling=following))
                 break
             current = following
         return reached
 
     reachedFrom: Dict[int, List[int]] = {}
-    for index in range(count):
-        node = nodes[index]
+    for index, node in enumerate(nodes):
         children = walk(index)
         reachedFrom[index] = children
         if node.numChildren != len(expected[index]):
@@ -98,8 +112,12 @@ def auditHierarchyLinks(model) -> Dict:
             if child not in children:
                 findings.append(_finding('missing_child', index, child=child))
 
-    if len(roots) == 1:
-        visited, stack = set(), [roots[0]]
+    for index, node in enumerate(nodes):
+        if index not in checkedSiblings and 0 <= node.siblingIdx < count:
+            findings.append(_finding('unexpected_sibling', index, sibling=node.siblingIdx))
+
+    if count:
+        visited, stack = set(), [0]
         while stack:
             index = stack.pop()
             if index in visited:

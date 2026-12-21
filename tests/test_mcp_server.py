@@ -273,8 +273,13 @@ class ServiceTests(unittest.TestCase):
         info = self.service.info()
         self.assertEqual(info["transport"], "stdio")
         self.assertEqual(len(info["tools"]), 23)
-        self.assertIn("inspect_motion_routes", info["tools"])
-        self.assertTrue(set(server.AUDIT_TOOLS) <= set(info["tools"]))
+        self.assertCountEqual(info["tools"], [
+            "server_info", "inspect_motion_routes", "inspect_3do", "audit_model_key", "convert_3do_to_blend",
+            "run_regression", "build_extension", "audit_budget", "audit_segmentation", "audit_articulation",
+            "audit_ground", "lint_keys", "audit_track_slots", "audit_slot_ownership", "reseat_keys",
+            "audit_mats", "audit_editions", "audit_motion", "audit_hierarchy_links", "close_seams",
+            "audit_uv_coverage", "render_material_preview", "bake_rgb565",
+        ])
         self.assertIn("No game-runtime compatibility claim", info["limits"])
         self.assertTrue(any("human or a game test" in line for line in info["limits"]))
         self.assertEqual(info["key_folder_limits"], {"files": 512, "bytes": 64 * 1024 * 1024})
@@ -1240,6 +1245,7 @@ class AuditJobTests(unittest.TestCase):
         audit, full = self.assertPassed(result)
         closed = audit["seam_closures"]
         self.assertEqual((closed["status"], closed["keys"], closed["closures_made"]), ("unchanged", 1, 0))
+        self.assertFalse(closed["puppet_keys_complete"])
         self.assertEqual((closed["puppet_keys_not_found"], closed["puppet_keys_not_found_total"]), (["absent.key"], 1))
         self.assertEqual(audit["inputs"]["keys"], {"count": 2, "read": 1})
         self.assertEqual(result["inputs"]["puppet"]["sha256"], sha256(puppet))
@@ -1249,6 +1255,14 @@ class AuditJobTests(unittest.TestCase):
         audit, _ = self.assertPassed(self.service.close_seams(str(model)))
         self.assertEqual((audit["seam_closures"]["status"], audit["seam_closures"]["keys"]), ("closed", 0))
         self.assertEqual(audit["inputs"]["keys"], {"count": 0, "read": 0})
+
+    def test_empty_puppet_cannot_fall_back_to_unconditional_closures(self):
+        model, keys, pup = self.tube_files()
+        pup.write_text("Mode=0\n")
+        result = self.service.close_seams(str(model), str(keys), pup_path=str(pup))
+        self.assertEqual(result["status"], "process_failed")
+        self.assertIn("PUP contains no explicit .key action rows", result["diagnostic"])
+        self.assertNotIn("outputs", result)
 
     def test_close_seams_stops_on_keys_it_cannot_use(self):
         model, keys, _ = self.tube_files()

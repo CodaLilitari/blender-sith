@@ -75,26 +75,29 @@ def bandLimits(k: int, K: int, reach: float = 0.0) -> Tuple[float, float]:
     return (l0 if l0 >= 1.0 else min(1.0, l0 + reach), l1 if l1 <= 0.0 else max(0.0, l1 - reach))
 
 
+def _bandEdges(cornerBones, boneA):
+    """Both cross-bone edges, each indexed (A, B), in incoming then outgoing order around A."""
+    if len(cornerBones) != 3 or len(set(cornerBones)) != 2 or boneA not in cornerBones:
+        raise ValueError('Expected a two-bone triangle with one or two corners following boneA')
+    onA = [bone == boneA for bone in cornerBones]
+    if onA.count(True) == 1:
+        a = onA.index(True)
+        return (a, (a - 1) % 3), (a, (a + 1) % 3)
+    b = onA.index(False)
+    return ((b + 1) % 3, b), ((b - 1) % 3, b)
+
+
 def bandPolygon(cornerBones: Sequence[int], boneA: int, l0: float, l1: float) -> np.ndarray:
-    """Barycentric corners (rows) of the band ``l0 >= l >= l1`` of a two-bone triangle.
+    """Barycentric corners (rows) in source winding order of the band ``l0 >= l >= l1``.
 
     ``l`` is the total weight on the corners that follow ``boneA``. The polygon has three or four
     corners: a band that reaches a lone corner of either bone ends in that corner.
     """
-    a = [i for i in range(3) if cornerBones[i] == boneA]
-    b = [i for i in range(3) if cornerBones[i] != boneA]
-    if len(a) not in (1, 2):
-        raise ValueError('Exactly one or two corners must follow boneA')
-
-    def iso(l, s):
-        w = np.zeros(3)
-        if len(a) == 2:
-            w[a[0]] += l * (1 - s); w[a[1]] += l * s; w[b[0]] += 1 - l
-        else:
-            w[a[0]] += l; w[b[0]] += (1 - l) * (1 - s); w[b[1]] += (1 - l) * s
-        return w
+    incoming, outgoing = _bandEdges(cornerBones, boneA)
     poly: List[np.ndarray] = []
-    for w in (iso(l0, 0.0), iso(l0, 1.0), iso(l1, 1.0), iso(l1, 0.0)):
+    for l, (a, b) in ((l0, incoming), (l0, outgoing), (l1, outgoing), (l1, incoming)):
+        w = np.zeros(3)
+        w[a], w[b] = l, 1 - l
         if not poly or np.abs(poly[-1] - w).max() > 1e-12:
             poly.append(w)
     if len(poly) > 1 and np.abs(poly[0] - poly[-1]).max() < 1e-12:
@@ -106,17 +109,17 @@ def bandStretch(cornerBones, boneA: int, l0: float, l1: float, rest, frames) -> 
     """Largest factor by which the source stretches the band's two side edges over ``frames``.
 
     ``rest`` is the triangle's (3, 3) corner positions at rest and ``frames`` its (T, 3, 3)
-    positions per frame. A rigid band keeps factor 1.
+    positions per frame. A rigid band keeps factor 1. For any nonempty band, both rest and
+    posed lengths scale by the same ``l0 - l1``, so measure the whole cross-bone edges.
     """
-    poly = bandPolygon(cornerBones, boneA, 1.0, 0.0)   # the triangle's own A-to-B edges
-    edges = [(0, len(poly) - 1), (1, len(poly) - 2)] if len(poly) == 4 else [(0, 1), (0, 2)]
-    rest = np.asarray(rest, float); frames = np.asarray(frames, float)
+    rest = np.asarray(rest, float)
+    frames = np.asarray(frames, float)
     ratio = 1.0
-    for i, j in edges:
-        d = poly[i] - poly[j]
-        length = np.linalg.norm(d @ rest)
+    for i, j in _bandEdges(cornerBones, boneA):
+        length = np.linalg.norm(rest[i] - rest[j])
         if length > 1e-12:
-            ratio = max(ratio, float((np.linalg.norm(np.einsum('k,tkj->tj', d, frames), axis=1) / length).max()))
+            posed = np.linalg.norm(frames[:, i] - frames[:, j], axis=1)
+            ratio = max(ratio, float(posed.max() / length))
     return ratio
 
 
@@ -280,8 +283,15 @@ def weightShares(weights, boneA: int, boneB: int) -> np.ndarray:
 def weightBandPolygon(shares, lo: float, hi: float) -> Optional[np.ndarray]:
     """Barycentric corners (rows) of the part of a triangle where ``lo <= l <= hi``, with ``l`` linear over the triangle
     and ``shares`` its value at the three corners (``weightShares``). ``None`` when the part is empty or degenerate.
-    With shares of 0 and 1 this is the band ``bandPolygon`` cuts."""
+    With shares of 0 and 1 this is the band ``bandPolygon`` cuts. If the whole face lies on an
+    internal cut, only the band starting at that value owns it. The end at 1 stays inclusive.
+    """
     shares = np.asarray(shares, float)
+    if lo >= hi:
+        return None
+    if np.ptp(shares) <= 1e-12:
+        value = float(np.median(shares))
+        return np.eye(3) if lo <= value and (value < hi or value == hi == 1.0) else None
     poly = [np.eye(3)[i] for i in range(3)]
     for sign, bound in ((1.0, lo), (-1.0, hi)):
         clipped = []

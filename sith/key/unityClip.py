@@ -28,8 +28,8 @@ reading of it. On SWGOH's ``char_droideka_pre`` (Unity 6000.3, eight clips, Red,
 - 40 to 42 of each clip's 41 to 45 constant positions equal the transforms' rest positions;
 - the idle and roll cycles close.
 
-Quaternions come out within 0.001 of unit length at the clip's own sample times and should be
-normalised; between two dense rows a joint that snaps half a turn passes near zero length.
+Quaternions come out within 0.001 of unit length at the clip's own sample times. For dense rotations
+sampleTransformChannels aligns equivalent signs before normalised linear interpolation.
 
 Loading the clip objects (UnityPy or similar) is left to the caller: the functions here take plain
 numbers.
@@ -99,6 +99,24 @@ class ClipCurves:
     def total(self) -> int:
         return self.streamedCount + self.denseCount + len(self.constants)
 
+    def _denseIndices(self, times):
+        rows = len(self.dense)
+        if not rows:
+            raise ValueError('Dense clip has no sample rows')
+        position = np.clip((np.asarray(times, float) - self.denseBegin) * self.denseRate, 0, rows - 1)
+        lower = np.floor(position).astype(int)
+        return lower, np.minimum(lower + 1, rows - 1), position - lower
+
+    def _denseRotation(self, start, times, path):
+        """Interpolate four consecutive dense curves together in the same quaternion hemisphere."""
+        lower, upper, weight = self._denseIndices(times)
+        rows = _unitQuaternions(self.dense[:, start:start + 4], path)
+        # Consecutive negative dots require a sign change. Accumulate over authored
+        # rows so any subset or ordering of requested times gives the same signs.
+        dots = np.sum(rows[:-1] * rows[1:], axis=1)
+        rows[1:] *= np.cumprod(np.where(dots < 0, -1., 1.))[:, None]
+        return rows[lower] * (1 - weight[..., None]) + rows[upper] * weight[..., None]
+
     def evaluate(self, curve: int, times) -> np.ndarray:
         """Values of curve ``curve`` at ``times`` (seconds)."""
         times = np.asarray(times, float)
@@ -112,11 +130,7 @@ class ClipCurves:
             return ((c[..., 0] * dt + c[..., 1]) * dt + c[..., 2]) * dt + c[..., 3]
         curve -= self.streamedCount
         if curve < self.denseCount:
-            rows = len(self.dense)
-            position = np.clip((times - self.denseBegin) * self.denseRate, 0, rows - 1)
-            lower = np.floor(position).astype(int)
-            upper = np.minimum(lower + 1, rows - 1)
-            weight = position - lower
+            lower, upper, weight = self._denseIndices(times)
             return self.dense[lower, curve] * (1 - weight) + self.dense[upper, curve] * weight
         return np.full(times.shape, self.constants[curve - self.denseCount])
 
@@ -132,9 +146,17 @@ def bindingLayout(bindings: Iterable[Tuple[int, int, int]]) -> Tuple[List[Tuple[
     return layout, first
 
 
+def _unitQuaternions(values, path):
+    length = np.linalg.norm(values, axis=-1, keepdims=True)
+    if not np.isfinite(length).all() or (length <= 1e-12).any():
+        raise ValueError(f'Invalid quaternion on {path!r}: nonfinite or near-zero length')
+    return values / length
+
+
 def sampleTransformChannels(curves: ClipCurves, bindings, paths: Dict[int, str], times) -> Dict[str, Dict[str, np.ndarray]]:
     """Transform channels at ``times``: ``{path: {'position'|'rotation'|'scale'|'euler': (T, n)}}``. ``paths`` maps
-    binding hashes to transform paths; bindings it does not know are skipped. Rotations are normalised."""
+    binding hashes to transform paths; bindings it does not know are skipped. Rotations are normalised.
+    A near-zero or nonfinite quaternion raises ValueError with its transform path."""
     layout, total = bindingLayout(bindings)
     if total != curves.total:
         raise ValueError(f'Bindings take {total} curves; the clip has {curves.total}')
@@ -142,8 +164,12 @@ def sampleTransformChannels(curves: ClipCurves, bindings, paths: Dict[int, str],
     for path, attribute, first, count in layout:
         if attribute not in _kChannel or path not in paths:
             continue
-        values = np.stack([curves.evaluate(first + k, times) for k in range(count)], axis=-1)
+        start = first - curves.streamedCount
+        if attribute == 2 and 0 <= start and start + count <= curves.denseCount:
+            values = curves._denseRotation(start, times, paths[path])
+        else:
+            values = np.stack([curves.evaluate(first + k, times) for k in range(count)], axis=-1)
         if attribute == 2:
-            values = values / np.linalg.norm(values, axis=-1, keepdims=True)
+            values = _unitQuaternions(values, paths[path])
         out.setdefault(paths[path], {})[_kChannel[attribute]] = values
     return out

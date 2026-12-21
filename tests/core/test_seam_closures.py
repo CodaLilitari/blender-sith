@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Seams between rigid pieces closed on both pieces (no Blender, no game data)."""
 import contextlib
+import copy
+import os
+from unittest.mock import patch
 import io
 import json
 from pathlib import Path
@@ -414,6 +417,97 @@ class LeftOpenTests(unittest.TestCase):
         rider = tube(2, 'thigh_1', 0.1 - riderAt[2], 0.12 - riderAt[2], capTop=True)     # a cuff above the thigh
         return assemble([thigh, calf, rider], [('root', -1, -1, (0.0, 0.0, 0.5)), ('thigh', 0, 0, (0.0, 0.0, 0.0)),
                                                ('calf', 1, 1, (0.0, 0.0, -0.03)), ('thigh_1', 1, 2, riderAt)])
+
+    def test_authored_motion_is_not_lost_to_sampling_or_used_as_a_carrier(self):
+        for moving in (2, 3):
+            model = leg() if moving == 2 else self.fullThighWithRider()
+            key = bendKey(model, 2)
+            key.numFrames = 24
+            for track in key.nodes:
+                if track.idx != moving:
+                    continue
+                start, end = track.keyframes
+                # Hold still for 23 entries. Only the final entry moves.
+                track.keyframes.clear()
+                for i in range(23):
+                    k = copy.copy(start)
+                    k.frame = float(i)
+                    k.deltaRotation = Vector3f(90.0 if i == 22 else 0.0, 0.0, 0.0)
+                    track.keyframes.append(k)
+                end.frame = 23.0
+                track.keyframes.append(end)
+            for samples in (1, 12, 24):
+                self.assertFalse(stillPairs(model, [key], [(1, moving)], samples=samples))
+            out, report = closeSeams(model, [key])
+            if moving == 2:
+                self.assertEqual(report['closures_made'], 2)
+            else:
+                row = next(c for c in report['closures'] if c['name'] == 'thigh')
+                self.assertIn('left_open', row)
+                self.assertNotIn('carried_by', row)
+                self.assertEqual(len(out.geosets[0].meshes[2].faces), len(model.geosets[0].meshes[2].faces))
+
+    def test_inter_entry_deltas_can_move_an_apparently_still_pair(self):
+        model = leg()
+        key = bendKey(model, 2, 0.0)
+        key.nodes[2].keyframes[0].deltaRotation = Vector3f(3.0, 0.0, 0.0)
+        self.assertFalse(stillPairs(model, [key], [(1, 2)]))
+
+    def test_degenerate_flat_step_is_rolled_back_before_retry(self):
+        meshes = []
+        for i, z in enumerate((-.04, .04)):
+            strip = Builder(i, 'strip%d' % i)
+            for j in range(3):
+                a, b = .02 * j, .02 * (j + 1)
+                points = [(a, 0, 0), (b, 0, 0), (b, 0, z), (a, 0, z)]
+                strip.face(points if i else points[::-1])
+            meshes.append(strip.mesh)
+        model = assemble(meshes, [('root', -1, -1, (0, 0, 0)), ('a', 0, 0, (0, 0, 0)), ('b', 1, 1, (0, 0, 0))])
+        def sizes(result):
+            return [(len(m.vertices), len(m.normals), len(m.vertexColors), len(m.uvs), len(m.faces))
+                    for m in result.geosets[0].meshes]
+        for rows in (1, 2):
+            with patch('sith.model.seamClosures.CLOSURE_STEPS', (('height', 0.0),)):
+                out, report = closeSeams(model, rows=rows)
+                self.assertEqual((report['closures_made'], report['faces_added']), (0, 0))
+                self.assertEqual(report['closures_left_open'], 2)
+                self.assertEqual(sizes(out), sizes(model))
+            with patch('sith.model.seamClosures.CLOSURE_STEPS', (('height', 0.0), ('height', 1.0))):
+                out, report = closeSeams(model, rows=rows)
+            direct, _ = closeSeams(model, rows=rows)
+            self.assertEqual(sizes(out), sizes(direct))
+            self.assertEqual(report['faces_added'], 6 * (2 * rows - 1))
+
+    def test_output_cannot_replace_the_model_keys_or_puppet(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            model = leg()
+            source, key, pup = folder / 'leg.3do', folder / 'bend.key', folder / 'leg.pup'
+            save3do(model, source, Model3doFileVersion.Version2_1, 'test')
+            saveKey(bendKey(model, 2), key, 'test')
+            pup.write_text('mode=0\nstand bend.key 1 2 3\n', encoding='latin1')
+            for item in (source, key, pup):
+                before = item.read_bytes()
+                for choice in ({'keyPaths': [key]}, {'keyDir': folder}):
+                    with self.assertRaisesRegex(ValueError, 'input'):
+                        closeSeamsFiles(source, item, puppetPath=pup, **choice)
+                self.assertEqual(item.read_bytes(), before)
+            with self.assertRaisesRegex(ValueError, 'input'):
+                closeSeamsFiles(source, key, keyDir=folder)
+
+    def test_output_hard_link_cannot_replace_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'source.3do'
+            save3do(leg(), source, Model3doFileVersion.Version2_1, 'test')
+            alias = source.with_name('other.3do')
+            try:
+                os.link(source, alias)
+            except OSError as exc:
+                self.skipTest(str(exc))
+            before = source.read_bytes()
+            with self.assertRaisesRegex(ValueError, 'input'):
+                closeSeamsFiles(source, alias)
+            self.assertEqual(source.read_bytes(), before)
 
     def test_a_full_piece_hands_its_closure_to_a_piece_that_rides_with_it(self):
         for riderAt in ((0.0, 0.0, 0.0), (0.0, 0.0, 0.037)):

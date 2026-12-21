@@ -13,7 +13,7 @@ Add these fields to the companion JSON, using your own absolute paths.
 }
 ```
 
-Keep the existing runtime, add-on, native `read_roots` and `job_root` settings. Character files are eligible only under the character roots, even if a wider directory is configured for native tools. The optional `character_job_root` defaults to the ordinary job directory. Choose a private folder outside source trees, cloud sync and Git. Reconnect the client and check `server_info` for all 21 tools and the intended paths.
+Keep the existing runtime, add-on, native `read_roots` and `job_root` settings. Character files are eligible only under the character roots, even if a wider directory is configured for native tools. The optional `character_job_root` defaults to the ordinary job directory. Choose a private folder outside source trees, cloud sync and Git. Reconnect the client and check `server_info` for all 30 tools (23 native and seven character tools) and the intended paths.
 
 Use trusted, local, self-contained inputs. A fresh background Blender process appends objects from packed .blend files or imports embedded-media .fbx files. The worker uses a factory scene, automatic script execution disabled, and a separate studio camera and lights. The importer substitutes local placeholders for external FBX textures, then requires embedded image data. Apply other modifiers, bake drivers and NLA, pack single-file images and make linked assets local. Blender can resolve dependencies as it reads a file. The checks cannot isolate untrusted input from the host.
 
