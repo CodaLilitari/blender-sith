@@ -62,6 +62,15 @@ The same comparison works in an existing Blender Python script or Blender Lab se
 
 ## Audit tools
 
+For characters with multiple high-resolution MAT pages, set the optional
+`mat_folder_mib` integer in the server JSON configuration. It defaults to
+64 MiB and accepts 1 through 128. With 128 MiB, eleven 2048 by 2048 RGB565
+pages with full mip chains fit in one folder. Restart the server and check
+`server_info.mat_folder_limits.bytes` (134217728 for that example).
+The server checks the selection and the bytes copied into the job. The limits
+for individual files (64 MiB), KEY folders (64 MiB), and total job inputs
+(256 MiB) remain in effect.
+
 The six audit tools and `reseat_keys` run the add-on's native audit and reseat modules on snapshots of their inputs. Each job runs `mcp_server/audit_worker.py`, a fixed worker, in the configured runtime. It loads the configured add-on's resource modules by path and does not register the add-on, import `bpy` or touch Blender data. Each page in the [audit reference](audits/README.md) explains what an audit checks and how to read it; this section covers the tools.
 
 ### Inputs

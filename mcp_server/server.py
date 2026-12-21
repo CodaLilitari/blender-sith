@@ -301,7 +301,7 @@ def validate_gob_stream(stream):
 class Service:
     def __init__(self, config):
         allowed = {"addon", "blender", "python", "bpy_site", "read_roots", "job_root", "timeout", "threads",
-                   "character_roots", "character_job_root"}
+                   "character_roots", "character_job_root", "mat_folder_mib"}
         if not isinstance(config, dict) or set(config) - allowed:
             raise ValueError("Unknown configuration fields")
         if bool(config.get("blender")) == bool(config.get("python")):
@@ -331,6 +331,7 @@ class Service:
             self.character_job_root = self._job_root(config["character_job_root"])
         self.timeout = config.get("timeout", 120)
         self.threads = config.get("threads", 2)
+        self.mat_folder_bytes = whole("mat_folder_mib", config.get("mat_folder_mib", 64), 1, 128) << 20
         if type(self.timeout) not in (int, float) or not math.isfinite(self.timeout) or not 1 <= self.timeout <= 1800:
             raise ValueError("timeout must be finite seconds between 1 and 1800")
         if type(self.threads) is not int or not 1 <= self.threads <= 64:
@@ -411,8 +412,10 @@ class Service:
             raise ValueError("MAT folder has no regular .mat files")
         if len(chosen) > MAX_KEY_FILES:
             raise ValueError(f"Select at most {MAX_KEY_FILES} MATs; the folder has {len(chosen)}")
-        if sum(size for _, size in chosen) > MAX_KEY_BYTES:
-            raise ValueError("Selected MATs exceed the 64 MiB folder limit")
+        if any(size > MAX_INPUT for _, size in chosen):
+            raise ValueError("A MAT exceeds the 64 MiB per-file limit")
+        if sum(size for _, size in chosen) > self.mat_folder_bytes:
+            raise ValueError(f"Selected MATs exceed the {self.mat_folder_bytes >> 20} MiB folder limit")
         return {"folder": folder, "files": [(name, folder / name, size) for name, size in chosen], "skipped": skipped}
 
     def archive(self, value, member):
@@ -523,8 +526,10 @@ class Service:
             raise ValueError("Selected KEYs exceed the 64 MiB folder limit")
         return {"folder": folder, "files": [(name, folder / name, size) for name, size in chosen], "skipped": skipped}
 
-    def snapshot_keys(self, listing, destination):
-        """Copy a listed KEY selection into a new job folder, re-checking each file and the limits."""
+    def snapshot_keys(self, listing, destination, *, materials=False):
+        """Copy a listed KEY or MAT selection and recheck the applicable cap on the actual bytes."""
+        limit = self.mat_folder_bytes if materials else MAX_KEY_BYTES
+        kind = "MAT" if materials else "KEY"
         destination.mkdir(parents=True)
         files, total = [], 0
         for name, path, _ in listing["files"]:
@@ -532,8 +537,8 @@ class Service:
             digest = self.snapshot(source, destination / name)
             size = (destination / name).stat().st_size
             total += size
-            if total > MAX_KEY_BYTES:
-                raise ValueError("KEY folder grew beyond the 64 MiB limit")
+            if total > limit:
+                raise ValueError(f"{kind} folder grew beyond the {limit >> 20} MiB limit")
             files.append({"name": name, "size": size, "sha256": digest})
         manifest = {"folder": str(listing["folder"]), "count": len(files), "bytes": total,
                     "skipped": listing["skipped"], "files": files}
@@ -577,6 +582,7 @@ class Service:
                 "runtime_route": self.route, "timeout_seconds": self.timeout, "threads": self.threads,
                 "read_roots": [str(p) for p in self.read_roots], "job_root": str(self.job_root),
                 "input_limit_bytes": MAX_INPUT, "key_folder_limits": {"files": MAX_KEY_FILES, "bytes": MAX_KEY_BYTES},
+                "mat_folder_limits": {"files": MAX_KEY_FILES, "bytes": self.mat_folder_bytes},
                 "job_input_limit_bytes": MAX_JOB_INPUT, "report_limit_bytes": MAX_REPORT,
                 "tools": ["server_info", "inspect_motion_routes", "inspect_3do", "audit_model_key", "convert_3do_to_blend", "run_regression", "build_extension",
                           *AUDIT_TOOLS, *(characters.TOOLS if self.character_roots else ())],
@@ -825,7 +831,7 @@ class Service:
                                                   "sha256": digest, "size": dest.stat().st_size})
                     request_inputs["attachments"].append({"name": name, "joint": joint, "model": str(dest)})
             if mats is not None:
-                inputs["mats"], request_inputs["mats"] = self.snapshot_keys(mats, job / "mats")
+                inputs["mats"], request_inputs["mats"] = self.snapshot_keys(mats, job / "mats", materials=True)
                 request_inputs["mat_dir"] = str(job / "mats")
             if mat_files:
                 manifest_files, copied = [], []

@@ -210,6 +210,43 @@ class ServiceTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_mat_folder_budget_is_configured_separately(self):
+        mib = 1 << 20
+        self.assertEqual(self.service.info()["mat_folder_limits"]["bytes"], 64 * mib)
+        for invalid in (0, True, 129, 1.5, "128", None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "mat_folder_mib"):
+                server.Service({**self.config, "mat_folder_mib": invalid})
+        large = server.Service({**self.config, "mat_folder_mib": 128})
+        info = large.info()
+        self.assertEqual(info["mat_folder_limits"]["bytes"], 128 * mib)
+        for key in ("input_limit_bytes", "key_folder_limits", "job_input_limit_bytes"):
+            self.assertEqual(info[key], self.service.info()[key])
+        # Inspect sizes only. Do not allocate or stage a large texture in this test.
+        with (self.read / "base.mat").open("wb") as f:
+            f.truncate(64 * mib)
+        (self.read / "detail.mat").write_bytes(b"x")
+        with self.assertRaisesRegex(ValueError, "64 MiB folder"):
+            self.service.mat_folder(str(self.read))
+        self.assertEqual(len(large.mat_folder(str(self.read))["files"]), 2)
+        with (self.read / "base.mat").open("ab") as f:
+            f.write(b"x")
+        with self.assertRaisesRegex(ValueError, "per-file"):
+            large.mat_folder(str(self.read))
+
+    def test_material_snapshots_enforce_actual_size(self):
+        service = server.Service({**self.config, "mat_folder_mib": 1})
+        mat = self.read / "base.mat"
+        mat.write_bytes(b"x" * (1 << 20))
+        listing = service.mat_folder(str(self.read))
+        manifest, _ = service.snapshot_keys(listing, self.root / "fits", materials=True)
+        self.assertEqual(manifest["bytes"], 1 << 20)
+        with mat.open("ab") as f:
+            f.write(b"x")
+        with self.assertRaisesRegex(ValueError, "MAT folder grew beyond the 1 MiB"):
+            service.snapshot_keys(listing, self.root / "grown", materials=True)
+        with self.assertRaisesRegex(ValueError, "1 MiB folder"):
+            service.mat_folder(str(self.read))
+
     def test_native_surface_budget_counts_polygons_before_conversion(self):
         from types import SimpleNamespace
         worker = server.load_helper("sith_worker", ROOT / "mcp_server" / "worker.py")
